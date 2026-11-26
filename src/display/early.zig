@@ -35,8 +35,8 @@ var scratch: page_alloc.PageAllocator = undefined; // zippy:ignore unsafe_undefi
 /// Gives each display a framebuffer, draws the splash and starts the display.
 /// RAM above the lowest framebuffer is then not free for the boot.
 pub fn setup() void {
-    scratch = .init(mem.load_limit, mem.ram_end_default);
-    var top = mem.ram_end_default;
+    scratch = .init(mem.load_limit, mem.ram_end);
+    var top = mem.ram_end;
     for (soc.displays, &framebuffers) |display, *slot| {
         slot.* = null;
         const driver: harbor.Display(harbor.Mmio) = .{ .bus = .{ .base = display.base } };

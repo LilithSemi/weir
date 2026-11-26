@@ -72,6 +72,10 @@ pub fn boot(hartid: usize, dtb: usize) void {
         "[fdt] using the build-embedded device tree\n",
     ) catch {};
     platform.report();
+    if (mem.useFsblSize()) |size| console.out.print(
+        "[plat] the fsbl found {d} MiB of ram, the tree gives {d} MiB\n",
+        .{ size >> 20, soc.ram_size >> 20 },
+    ) catch {};
 
     // The displays start before the slow steps, so the splash shows during them.
     early_display.setup();
@@ -448,7 +452,24 @@ fn stableDtb(dtb: usize) usize {
     const total = std.mem.readInt(u32, hp[4..8], .big);
     if (total == 0 or total > dtb_copy.len) return dtb;
     @memcpy(dtb_copy[0..total], @as([*]const u8, @ptrFromInt(dtb))[0..total]);
+    patchMemorySize(dtb_copy[0..total]);
     return @intFromPtr(&dtb_copy);
+}
+
+/// Writes the RAM that the FSBL found into the size cells of the memory node.
+/// The value keeps its length, so the tree keeps its layout.
+fn patchMemorySize(tree: []u8) void {
+    if (mem.ram_end == mem.ram_end_default) return;
+    const name = std.fmt.comptimePrint("memory@{x}", .{mem.ram_base});
+    const rd = conduit.dtree.Reader.initBuffer(tree) catch return;
+    const reg: []u8 = @constCast(rd.find(&.{ "", name, "reg" }) catch return);
+    const size: u64 = mem.ram_end - mem.ram_base;
+    switch (reg.len) {
+        16 => std.mem.writeInt(u64, reg[8..16], size, .big),
+        8 => std.mem.writeInt(u32, reg[4..8], @intCast(size), .big),
+        else => return,
+    }
+    console.out.print("[fdt] memory size set to {d} MiB\n", .{size >> 20}) catch {};
 }
 
 /// Load a PE EFI application and enter it under an EFI System Table. The kernel

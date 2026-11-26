@@ -1255,11 +1255,11 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     image_handle = handledb.create();
     for (&loaded_images) |*a| a.used = false;
 
-    // Size the memory map to real RAM from the comptime SoC tree (soc.zig),
+    // Size the memory map to the RAM that the FSBL found, or the SoC tree size,
     // clamped above our page pool so a large kernel + initrd has room.
     page_pool_base = poolBase(image_base + image_size);
     first_image = .{ .start = image_base & ~@as(usize, 4095), .end = std.mem.alignForward(usize, image_base + image_size, 4096) };
-    const ram_top = soc.ram_base + soc.ram_size;
+    const ram_top = mem.ram_end;
     if (ram_top > page_pool_base + 0x100000) RAM_END = ram_top;
 
     // The boot sources install the initrd before they call prepare(), and the

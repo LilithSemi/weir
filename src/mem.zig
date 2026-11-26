@@ -7,6 +7,7 @@
 
 const soc = @import("soc");
 const layout = @import("layout.zig");
+const boot_handoff = @import("boot_handoff.zig");
 
 comptime {
     if (soc.ram_size < layout.min_ram)
@@ -51,3 +52,17 @@ pub const ram_end_default = ram_base + soc.ram_size;
 /// The end of the RAM that the boot can use. The framebuffers of the displays
 /// are above it.
 pub var usable_end: usize = ram_end_default;
+/// End of RAM. The FSBL can find less RAM than the tree gives. See useFsblSize.
+pub var ram_end: usize = ram_end_default;
+
+/// Takes the RAM size that the FSBL found when it is less than the tree size.
+/// Call it before anything takes memory from the top of RAM. Gives the size it
+/// took, or null when the tree size stays.
+pub fn useFsblSize() ?usize {
+    const found = boot_handoff.fsblRamSize(ram_base, soc.ram_size, soc.hart_count) orelse return null;
+    if (found >= soc.ram_size or found < layout.minSize(soc.ram_size)) return null;
+    const size: usize = @intCast(found);
+    ram_end = ram_base + size;
+    usable_end = @min(usable_end, ram_end);
+    return size;
+}

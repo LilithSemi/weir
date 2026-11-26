@@ -82,7 +82,9 @@ A controller that reads the SPD of its module, such as the KC705 build, gives
 its spd_info block in `harbor,spd-info-base`. The FSBL waits for the SPD read,
 then uses the smaller of the size that the controller runs with and the tree
 size. It runs the memtest on that size and gives it to main Weir in the handoff
-record. The FSBL halts when the size is too small for the layout of the tree.
+record. Main Weir uses it for the UEFI memory map, SMBIOS and the memory node
+of the tree it gives the OS. The FSBL halts when the size is too small for the
+layout of the tree.
 A good read prints:
 
 ```
