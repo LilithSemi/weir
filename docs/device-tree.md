@@ -215,8 +215,8 @@ state. Without it, the FSBL uses the DRAM window instead.
 
 ## DDR training
 
-A DDR controller that needs runtime training carries a `training` child node. It
-describes the knob register window and an ordered list of `knob@N` nodes. Each
-knob has a scope (`global`, `per-lane`, or `per-bit`), a feedback mode
-(`pattern` or `map`), and a tap range. The FSBL reads this at build time and
-sweeps each knob at boot. See [fsbl.md](fsbl.md).
+A Harbor DDR3 controller built for runtime training gives its training window
+in `harbor,training-base`. The FSBL also reads `data-width` in bits for the lane
+count and `harbor,sdram-ranks` for the rank count. The tree must have an
+`mmio-sram` node, because the controller holds every DRAM access until it trains.
+See [fsbl.md](fsbl.md).

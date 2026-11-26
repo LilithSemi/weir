@@ -25,9 +25,8 @@ pub const uart_divisor: u16 = soc.uartDivisor(115200) orelse
 /// Where the main Weir image runs from once DRAM is up (its link base).
 pub const dram_base: usize = soc.ram_base;
 
-/// Usable DRAM size from the device tree. On a `train=runtime` build this
-/// already excludes the knob window at the top of the array, so
-/// `dram_base + dram_size` is the first byte memtest must not touch.
+/// Usable DRAM size from the device tree. It excludes the training window at
+/// the top of the array, so memtest stops below `dram_base + dram_size`.
 pub const dram_size: usize = soc.ram_size;
 
 /// The memory of the display, which shows it from reset.

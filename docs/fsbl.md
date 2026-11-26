@@ -31,7 +31,7 @@ The code lives in `src/fsbl/`.
 3. **Console.** It binds the UART and prints its progress, so a hang shows how
    far the boot got.
 4. **Memory.** It brings up the memory controller, and trains it when the tree
-   has a DDR3 training window or a `training` node. A failure halts the boot.
+   has a DDR3 training window. A failure halts the boot.
 5. **Load.** It copies the main image out of flash into DRAM and verifies it.
 6. **Measure.** It measures the loaded image into the TPM before it runs, as the
    root of the measured-boot chain.
@@ -76,15 +76,6 @@ each lane and runs the memtest:
 When training fails, the FSBL prints the fail code, the rank and the lane, and
 halts.
 
-### Knob window
-
-`src/fsbl/ddr_train.zig` is a generic training engine for earlier controllers that do the
-JEDEC init in hardware but leave the PHY delay knobs open for the CPU to centre
-at boot. It reads a `training` node from the device tree at compile time, the
-same way `soc.zig` reads the SoC addresses. For each knob it sweeps the tap
-range, checks a known pattern through the main DRAM path, and parks the tap at
-the centre of the widest passing window.
-
 ## Loading the main image
 
 The main image sits in flash at the `river-firmware` partition, behind an
@@ -112,6 +103,6 @@ zig build -Ddtb=board.dtb
 ```
 
 Build with the board's device tree, so the FSBL reads its SoC addresses and its
-`training` node at compile time. Flash `weir-fsbl.bin` at the board's boot
+training window at compile time. Flash `weir-fsbl.bin` at the board's boot
 address. See [testing.md](testing.md) for the reference hardware and
 [porting.md](porting.md) for the device-tree bindings.

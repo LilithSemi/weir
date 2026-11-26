@@ -13,16 +13,12 @@
 //!     can wait for firmware before it trains, so `ddr3_window.zig` starts the
 //!     hardware sequence and reads the result before the first DRAM access.
 //!
-//!   - Knob window of the earlier controller. The tree has a `training` node
-//!     and `ddr_train.zig` sweeps the knobs.
-//!
 //! In every mode the array is verified with `memtest`, which writes and reads
 //! back known patterns. `init` returns true only when the array is good,
 //! because the boot loader must not run code from an unverified DRAM.
 
 const std = @import("std");
 const cfg = @import("config.zig");
-const ddr_train = @import("ddr_train.zig");
 const ddr3_window = @import("ddr3_window.zig");
 
 // A controller that waits for firmware holds every DRAM access until it
@@ -93,8 +89,8 @@ test "ddr3 wins when a controller lists both types" {
 }
 
 /// The middle and top-of-array probe addresses, as a pure function of the
-/// usable DRAM range. `size` must already exclude any knob window (the device
-/// tree size does, on a `train=runtime` build), so `top` never lands inside it.
+/// usable DRAM range. `size` must already exclude the training window at the
+/// top of the array. The device tree size does.
 fn memtestBounds(base: usize, size: usize) struct { mid: usize, top: usize, near_top: usize } {
     const top = base + size;
     return .{ .mid = base + ((size / 2) & ~@as(usize, 7)), .top = top, .near_top = top - 0x100 };
@@ -110,12 +106,11 @@ test "memtest probes stay inside a 32 MiB array" {
     }
 }
 
-test "memtest bounds stay clear of a 128 MB OrangeCrab knob window" {
-    const base: usize = 0x90000000;
-    const full_size: usize = 128 * 1024 * 1024;
+test "memtest bounds stay clear of a training window" {
+    const base: usize = 0x80000000;
+    const full_size: usize = 256 * 1024 * 1024;
     const window_size: usize = 0x1000;
     const window_base = base + full_size - window_size;
-    // train=runtime: the device tree's size already excludes the window.
     const bounds = memtestBounds(base, full_size - window_size);
     try std.testing.expect(bounds.top <= window_base);
     try std.testing.expect(bounds.near_top < window_base);
@@ -127,8 +122,6 @@ test "memtest bounds stay clear of a 128 MB OrangeCrab knob window" {
 /// ends of the window, and a nested push/pop near the top (the stack region).
 pub fn memtest(con: *std.Io.Writer) bool {
     const b = cfg.dram_base;
-    // Top of the usable array. On a `train=runtime` build the device tree's
-    // size already excludes the knob window, so this never probes it.
     const bounds = memtestBounds(b, cfg.dram_size);
     const top = bounds.top;
     const near_top = bounds.near_top;
@@ -176,32 +169,12 @@ pub fn memtest(con: *std.Io.Writer) bool {
     return (e1 + e2 + e3) == 0;
 }
 
-/// Bring up DRAM and verify it. Dispatches on the calibration mode the SoC was
-/// built with, then checks the array. Returns false when the array is bad, so
-/// the caller does not run from unusable memory.
+/// Bring up DRAM and verify it. Returns false when the array is bad, so the
+/// caller does not run from unusable memory.
 pub fn init(con: *std.Io.Writer) bool {
     if (cfg.ddr3_training) |t| {
         if (!trainWindow(con, t)) return false;
-        return memtest(con);
-    }
-
-    // Runtime training mode. genip built the controller with train=runtime, so
-    // it added a `training` device-tree node that ddr_train reads at comptime.
-    // Sweep the knob window (ddr_train verifies each setting with memtest).
-    if (ddr_train.desc) |*d| {
-        con.writeAll(prefix ++ "runtime training\n") catch {};
-        if (!ddr_train.trainController(con, d, cfg.dram_base, memtest)) {
-            con.writeAll(prefix ++ "training failed\n") catch {};
-            return false;
-        }
-        con.writeAll(prefix ++ "training complete\n") catch {};
-        return true;
-    }
-
-    // No runtime training. A DDR3 controller calibrated itself and stalled the
-    // first access until it was ready. An SDR controller has no calibration.
-    // Only the array check remains.
-    con.writeAll(readyLine(memory_type)) catch {};
+    } else con.writeAll(readyLine(memory_type)) catch {};
     return memtest(con);
 }
 
