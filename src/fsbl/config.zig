@@ -42,6 +42,9 @@ pub const sdram_ids: []const []const u8 = soc.sdram_ids;
 /// The DDR3 training window. Null when the controller has none.
 pub const ddr3_training = soc.ddr3_training;
 
+/// The spd_info block of the DDR3 controller. Null when the build reads no SPD.
+pub const spd_info_base = soc.spd_info_base;
+
 /// The FSBL keeps its state in on-chip SRAM, not DRAM.
 pub const sram_present = soc.sram_present;
 

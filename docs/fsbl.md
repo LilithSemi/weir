@@ -76,6 +76,19 @@ each lane and runs the memtest:
 When training fails, the FSBL prints the fail code, the rank and the lane, and
 halts.
 
+### Module size
+
+A controller that reads the SPD of its module, such as the KC705 build, gives
+its spd_info block in `harbor,spd-info-base`. The FSBL waits for the SPD read,
+then uses the smaller of the size that the controller runs with and the tree
+size. It runs the memtest on that size and gives it to main Weir in the handoff
+record. The FSBL halts when the size is too small for the layout of the tree.
+A good read prints:
+
+```
+[fsbl] ddr3: spd ok, module 512 MiB, using 512 MiB
+```
+
 ## Loading the main image
 
 The main image sits in flash at the `river-firmware` partition, behind an

@@ -81,6 +81,13 @@ pub fn compute(ram_size: u64, hart_count: usize) Layout {
     };
 }
 
+/// The least RAM that the layout for `ram_size` can run in. The staging buffers
+/// of the large layout stop at the end of RAM, so it runs in any large size.
+/// The small layout puts its staging buffer from the size, so it needs all of it.
+pub fn minSize(ram_size: u64) u64 {
+    return if (ram_size >= small_below) small_below else ram_size;
+}
+
 /// The number of 64 KiB M-mode boot stacks in the image. The reset code
 /// selects a stack by hart ID, so the small layout needs one for each ID up to
 /// the largest. `hart_id_limit` is the largest hart ID plus 1.
@@ -108,6 +115,12 @@ test "the large layout keeps the fixed offsets" {
         try testing.expectEqual(@as(u64, 0x01ff_f000), l.imageLimit());
         try testing.expectEqual(l.acpi_pool, l.loadLimit());
     }
+}
+
+test "a large layout runs in less RAM than its tree gives" {
+    try testing.expectEqual(@as(u64, small_below), minSize(1024 * mib));
+    try testing.expectEqual(@as(u64, small_below), minSize(small_below));
+    try testing.expectEqual(@as(u64, 32 * mib), minSize(32 * mib));
 }
 
 test "the small layout starts just below 128 MiB" {

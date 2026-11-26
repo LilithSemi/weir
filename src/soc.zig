@@ -930,6 +930,14 @@ fn ddr3TrainingFrom(dtb: []const u8) ?Ddr3Training {
     };
 }
 
+/// The spd_info block of a Harbor DDR3 controller that reads the SPD of its
+/// module. Null when the build has none.
+pub const spd_info_base: ?usize = if (!has_dt) null else blk: {
+    @setEvalBranchQuota(4_000_000);
+    const base = dt_reg.propU32(@embedFile("soc_dtb"), "harbor,ddr3-sdram", "harbor,spd-info-base") orelse break :blk null;
+    break :blk base;
+};
+
 /// The tree has on-chip SRAM, where the FSBL keeps its state.
 pub const sram_present: bool = has_dt and blk: {
     @setEvalBranchQuota(4_000_000);

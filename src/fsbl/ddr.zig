@@ -20,6 +20,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const ddr3_window = @import("ddr3_window.zig");
+const spd_info = @import("spd_info.zig");
 
 // A controller that waits for firmware holds every DRAM access until it
 // trains, so the state of the boot loader must be in SRAM.
@@ -120,9 +121,9 @@ test "memtest bounds stay clear of a training window" {
 /// every check matches. Three passes cover the ways the boot loader uses DRAM:
 /// sequential words at the base, 64-bit read-after-write at the low and high
 /// ends of the window, and a nested push/pop near the top (the stack region).
-pub fn memtest(con: *std.Io.Writer) bool {
+pub fn memtest(con: *std.Io.Writer, size: usize) bool {
     const b = cfg.dram_base;
-    const bounds = memtestBounds(b, cfg.dram_size);
+    const bounds = memtestBounds(b, size);
     const top = bounds.top;
     const near_top = bounds.near_top;
     // (1) sequential 32-bit words at the base
@@ -169,13 +170,29 @@ pub fn memtest(con: *std.Io.Writer) bool {
     return (e1 + e2 + e3) == 0;
 }
 
-/// Bring up DRAM and verify it. Returns false when the array is bad, so the
-/// caller does not run from unusable memory.
-pub fn init(con: *std.Io.Writer) bool {
+/// Bring up DRAM and verify it. Gives the size of the RAM to use, or null when
+/// the array is bad, so the caller does not run from unusable memory.
+pub fn init(con: *std.Io.Writer) ?usize {
     if (cfg.ddr3_training) |t| {
-        if (!trainWindow(con, t)) return false;
+        if (!trainWindow(con, t)) return null;
     } else con.writeAll(readyLine(memory_type)) catch {};
-    return memtest(con);
+    const size = ramSize(con) orelse return null;
+    return if (memtest(con, size)) size else null;
+}
+
+/// The tree size, cut to the size that the controller runs with when it reads
+/// the SPD of its module.
+fn ramSize(con: *std.Io.Writer) ?usize {
+    const base = cfg.spd_info_base orelse return cfg.dram_size;
+    const info: spd_info.Info(ddr3_window.Mmio) = .{ .bus = .{}, .base = base };
+    const s = info.waitDone() orelse {
+        con.writeAll(prefix ++ "the spd read did not end\n") catch {};
+        return null;
+    };
+    const mb = info.sizeMb();
+    const size: usize = @intCast(spd_info.usableSize(cfg.dram_size, mb));
+    con.print(prefix ++ "spd {s}, module {d} MiB, using {d} MiB\n", .{ s.spd.name(), mb, size >> 20 }) catch {};
+    return size;
 }
 
 /// Trains through the window of a Harbor DDR3 controller and prints the

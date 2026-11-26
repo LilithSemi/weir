@@ -6,6 +6,7 @@ const ddr = @import("ddr.zig");
 const flash = @import("flash.zig");
 const measure = @import("measure.zig");
 const cfg = @import("config.zig");
+const handoff = @import("boot_handoff");
 
 pub const panic = std.debug.FullPanic(panicHandler);
 
@@ -33,8 +34,15 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
     uart_dev.init();
     con.writeAll("\n[fsbl] Weir FSBL: memory bring-up + main load\n") catch {};
 
-    if (!ddr.init(con)) {
+    const ram_size = ddr.init(con) orelse {
         con.writeAll("[fsbl] FATAL: memory bring-up failed. Halting\n") catch {};
+        while (true) asm volatile ("wfi");
+    };
+    if (ram_size < handoff.minRamSize(cfg.dram_size)) {
+        con.print(
+            "[fsbl] FATAL: {d} MiB of RAM, main Weir needs {d} MiB for this tree. Halting\n",
+            .{ ram_size >> 20, handoff.minRamSize(cfg.dram_size) >> 20 },
+        ) catch {};
         while (true) asm volatile ("wfi");
     }
 
@@ -51,7 +59,8 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
     };
 
     // Root of trust: measure the loaded firmware before running it.
-    measure.measureMain(con, len);
+    const pcr0 = measure.measureMain(con, len);
+    handoff.publish(cfg.dram_base, cfg.dram_size, cfg.hart_count, ram_size, pcr0);
 
     con.writeAll("[fsbl] jumping to main firmware in DRAM\n") catch {};
     jumpToMain(hartid, dtb);
