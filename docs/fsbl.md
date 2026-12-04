@@ -53,6 +53,16 @@ ids of the controller node, and its log lines start with that type:
 A DDR3 controller with no training window calibrates itself and holds the
 first access until it is ready. An SDR controller has no calibration.
 
+When the tree has a `harbor,ddr3-status` node, the FSBL waits up to 1 s for
+cal_done or cal_failed in word 0 before the first DRAM access. A bit counts
+only when two reads in a row agree. On cal_failed or no result, the FSBL prints
+each 64-bit word of the node as raw hex and halts:
+
+```
+[fsbl] ddr3: calibration failed
+[fsbl] ddr3: status word 0: 0000000000009176
+```
+
 ### DDR3 training window
 
 A Harbor DDR3 controller built for runtime training has a training window. The

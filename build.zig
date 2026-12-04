@@ -252,6 +252,7 @@ pub fn build(b: *std.Build) void {
         "src/display/splash.zig",
         "src/flash/cfi.zig",
         "src/flash/spi_nor.zig",
+        "src/fsbl/ddr3_status.zig",
         "src/fsbl/ddr3_window.zig",
         "src/fsbl/spd_info.zig",
         "src/layout.zig",

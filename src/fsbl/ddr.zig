@@ -6,8 +6,9 @@
 //! sequence in hardware. How it calibrates depends on the build:
 //!
 //!   - Hardware calibration (train=hw). The controller calibrates itself and
-//!     holds the first bus access until it is done. The boot loader only
-//!     checks the array.
+//!     holds the first bus access until it is done. With a `harbor,ddr3-status`
+//!     node, the boot loader waits for cal_done before that access and halts
+//!     when calibration fails.
 //!
 //!   - Training window. The tree gives `harbor,training-base`. The controller
 //!     can wait for firmware before it trains, so `ddr3_window.zig` starts the
@@ -21,6 +22,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const ddr3_window = @import("ddr3_window.zig");
 const spd_info = @import("spd_info.zig");
+const ddr3_status = @import("ddr3_status.zig");
 
 // A controller that waits for firmware holds every DRAM access until it
 // trains, so the state of the boot loader must be in SRAM.
@@ -175,9 +177,32 @@ pub fn memtest(con: *std.Io.Writer, size: usize) bool {
 pub fn init(con: *std.Io.Writer) ?usize {
     if (cfg.ddr3_training) |t| {
         if (!trainWindow(con, t)) return null;
-    } else con.writeAll(readyLine(memory_type)) catch {};
+    } else {
+        if (cfg.ddr3_status) |r| if (!waitCalibration(con, r)) return null;
+        con.writeAll(readyLine(memory_type)) catch {};
+    }
     const size = ramSize(con) orelse return null;
     return if (memtest(con, size)) size else null;
+}
+
+const Mtime = struct {
+    pub fn now(_: Mtime) u64 {
+        return @as(*volatile u64, @ptrFromInt(cfg.clint_base + 0xbff8)).*;
+    }
+};
+
+/// Waits for a controller that calibrates in hardware, before the first DRAM
+/// access. On a failure or no result, prints the status words and gives false.
+fn waitCalibration(con: *std.Io.Writer, r: anytype) bool {
+    const status: ddr3_status.Status(ddr3_status.Mmio) = .{ .bus = .{}, .base = @intCast(r.base), .size = @intCast(r.size) };
+    const outcome = status.wait(Mtime{}, cfg.timebase_hz);
+    if (outcome == .done) return true;
+    con.writeAll(switch (outcome) {
+        .failed => prefix ++ "calibration failed\n",
+        else => prefix ++ "no calibration result after 1 s\n",
+    }) catch {};
+    for (0..status.count()) |i| con.print(prefix ++ "status word {d}: {x:0>16}\n", .{ i, status.word(i) }) catch {};
+    return false;
 }
 
 /// The tree size, cut to the size that the controller runs with when it reads

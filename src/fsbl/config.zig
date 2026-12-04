@@ -45,6 +45,13 @@ pub const ddr3_training = soc.ddr3_training;
 /// The spd_info block of the DDR3 controller. Null when the build reads no SPD.
 pub const spd_info_base = soc.spd_info_base;
 
+/// The status words of the DDR3 controller. Null when the build has none.
+pub const ddr3_status = soc.ddr3_status;
+
+/// The CLINT timer gives the FSBL its time base.
+pub const clint_base: usize = soc.clint_base;
+pub const timebase_hz: u64 = soc.timebase_hz;
+
 /// The FSBL keeps its state in on-chip SRAM, not DRAM.
 pub const sram_present = soc.sram_present;
 

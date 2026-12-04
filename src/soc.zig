@@ -938,6 +938,12 @@ pub const spd_info_base: ?usize = if (!has_dt) null else blk: {
     break :blk base;
 };
 
+/// The status words of a Harbor DDR3 controller. Null when the build has none.
+pub const ddr3_status: ?dt_reg.Region = if (!has_dt) null else blk: {
+    @setEvalBranchQuota(4_000_000);
+    break :blk dt_reg.first(@embedFile("soc_dtb"), "harbor,ddr3-status");
+};
+
 /// The tree has on-chip SRAM, where the FSBL keeps its state.
 pub const sram_present: bool = has_dt and blk: {
     @setEvalBranchQuota(4_000_000);
