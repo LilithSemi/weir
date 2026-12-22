@@ -23,7 +23,7 @@ clock rate from `clock-frequency` where it needs one.
 | DDR controller | `harbor,sdram-controller` | training window (FSBL) |
 | TPM | `tcg,tpm-tis-mmio` | TIS base |
 | RTC | `google,goldfish-rtc` | wall clock |
-| SD/MMC host | `harbor,sdhci`, `harbor,sdio` | block base, clock, `bus-width`, `cap-sd-highspeed`, `max-frequency` |
+| SD/MMC host | `harbor,sd-host`, `harbor,sd-host-emmc`, `harbor,sdio` | block base, clock, `bus-width`, `cap-sd-highspeed`, `max-frequency` |
 | SPI master | `harbor,spi`, `midstall,harbor-spi` | SPI base for an SD card |
 | Display | `harbor,display` | register base, fixed framebuffer |
 

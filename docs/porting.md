@@ -30,7 +30,7 @@ matcher per class Weir needs:
 | `sdram` | DDR controller (for the FSBL) | `harbor,sdram-controller` |
 | `tpm` | measured boot | `tcg,tpm-tis-mmio` |
 | `rtc` | wall clock | `google,goldfish-rtc` |
-| `block` | SD/MMC host | `harbor,sdhci` |
+| `block` | SD/MMC host | `harbor,sd-host` |
 | `spi` | SPI master (SD in SPI mode) | `harbor,spi` |
 
 A device is optional. When the tree has no node for a class, Weir uses a default

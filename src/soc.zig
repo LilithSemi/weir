@@ -27,7 +27,7 @@ const matchers = [_]conduit.Matcher{
     .{ .class = .rtc, .dt_compatible = &.{"google,goldfish-rtc"} },
     // A native SD/MMC host, or a virtio-mmio transport (QEMU). Both are the
     // `.block` class; storage.zig picks the driver by the matched compatible.
-    .{ .class = .block, .dt_compatible = &.{ "harbor,sdhci", "harbor,sdio", "virtio,mmio" } },
+    .{ .class = .block, .dt_compatible = &.{ "harbor,sd-host", "harbor,sd-host-emmc", "harbor,sdhci", "harbor,sdio", "virtio,mmio" } },
     // The external interrupt controller (PLIC), for the ACPI MADT.
     .{ .class = .intc, .dt_compatible = &.{ "riscv,plic0", "sifive,plic-1.0.0" } },
     // A Harbor SPI master. On creek it carries an SD card in SPI mode (PmodSD).
@@ -90,7 +90,7 @@ fn countMmioId(class: conduit.Class, ids: []const []const u8) usize {
     return n;
 }
 
-const sdhci_ids = [_][]const u8{ "harbor,sdhci", "harbor,sdio" };
+const sdhci_ids = [_][]const u8{ "harbor,sd-host", "harbor,sd-host-emmc", "harbor,sdhci", "harbor,sdio" };
 const virtio_ids = [_][]const u8{"virtio,mmio"};
 
 pub const uart_base: usize = if (firstMmio(.uart)) |r| @intCast(r.base) else 0x10000000;
