@@ -26,6 +26,7 @@ clock rate from `clock-frequency` where it needs one.
 | SD/MMC host | `harbor,sd-host`, `harbor,sd-host-emmc`, `harbor,sdio` | block base, clock, `bus-width`, `cap-sd-highspeed`, `max-frequency` |
 | SPI master | `harbor,spi`, `midstall,harbor-spi` | SPI base for an SD card |
 | Display | `harbor,display` | register base, fixed framebuffer |
+| RCP | `river,ctrl-proto` | register base for the status page and the RCP server |
 
 An SD/MMC host with `bus-width = <1>` runs its card at 1 bit. Other values and
 no property give 4 bits. A card that refuses the change to 4 bits stays at 1 bit.

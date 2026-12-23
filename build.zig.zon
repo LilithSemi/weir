@@ -12,6 +12,10 @@
             .url = "git+https://git.lilithsemi.com/LilithSemi/dtree#63fe0a7292ca2df829bc3d66d86291416c657cd7",
             .hash = "dtree-0.1.0-76to8F7kAAD-G7jPybrgZuWwvRQV8SmMXQilS86JCIpA",
         },
+        .riverctl = .{
+            .path = "../river/packages/riverctl",
+            .lazy = true,
+        },
     },
     .paths = .{""},
 }

@@ -7,6 +7,7 @@ const flash = @import("flash.zig");
 const measure = @import("measure.zig");
 const cfg = @import("config.zig");
 const handoff = @import("boot_handoff");
+const rcp = @import("rcp_device");
 
 pub const panic = std.debug.FullPanic(panicHandler);
 
@@ -33,11 +34,14 @@ fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
 pub fn run(hartid: usize, dtb: usize) noreturn {
     uart_dev.init();
     con.writeAll("\n[fsbl] Weir FSBL: memory bring-up + main load\n") catch {};
+    const rcp_dev = rcpDevice();
+    if (rcp_dev) |d| d.setStage(.fsbl);
 
     const ram_size = ddr.init(con) orelse {
         con.writeAll("[fsbl] FATAL: memory bring-up failed. Halting\n") catch {};
         while (true) asm volatile ("wfi");
     };
+    if (rcp_dev) |d| d.setMemSize(ram_size);
     if (ram_size < handoff.minRamSize(cfg.dram_size)) {
         con.print(
             "[fsbl] FATAL: {d} MiB of RAM, main Weir needs {d} MiB for this tree. Halting\n",
@@ -71,4 +75,10 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
 fn jumpToMain(hartid: usize, dtb: usize) noreturn {
     const entry: *const fn (usize, usize) callconv(.c) noreturn = @ptrFromInt(cfg.dram_base);
     entry(hartid, dtb);
+}
+
+/// The `river,ctrl-proto` device, when the tree has one and it answers.
+fn rcpDevice() ?rcp.Device {
+    const dev: rcp.Device = .{ .base = cfg.rcp_base orelse return null };
+    return if (dev.present()) dev else null;
 }

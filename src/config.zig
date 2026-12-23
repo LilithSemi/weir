@@ -36,5 +36,9 @@ pub const bios_date: []const u8 = options.bios_date;
 /// When true, Weir offers the serial update mode before the boot manager.
 pub const serial_update: bool = options.serial_update;
 
+/// When true, Weir runs the RCP server when the host sets the mode request on
+/// the `river,ctrl-proto` device.
+pub const rcp: bool = options.rcp;
+
 /// When true, the netboot comes before the block devices of the board.
 pub const netboot_first: bool = options.netboot_first;

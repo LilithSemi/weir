@@ -29,6 +29,8 @@ const sd_trace = @import("drivers/sd_trace.zig");
 const early_display = @import("display/early.zig");
 const sdhci = @import("drivers/sdhci.zig");
 const netboot = @import("net/netboot.zig");
+const ctrl_proto = @import("rcp/ctrl_proto.zig");
+const rcp = if (config.rcp) @import("rcp/rcp.zig") else struct {};
 
 /// Firmware panic handler. The UART is reachable from both M- and S-mode, so it
 /// reports wherever a panic happens, then parks the hart.
@@ -141,9 +143,21 @@ pub fn boot(hartid: usize, dtb: usize) void {
     // through the disk or boot-manager path. The update mode comes first, so
     // that it can see a card before any command went to it.
     if (config.serial_update) serialUpdate();
+    const rcp_dev = rcpDevice();
+    if (rcp_dev) |d| d.setStage(.past_fsbl);
     bringUpStorage();
+    if (rcp_dev) |d| if (d.modeRequested()) {
+        if (config.rcp) rcp.run(d);
+        console.out.writeAll("[rcp] the host asked for rcp, but this build has no rcp server\n") catch {};
+    };
 
     console.out.writeAll("[weir] M-mode bring-up complete, dropping to S-mode\n") catch {};
+}
+
+/// The `river,ctrl-proto` device, when the tree has one and it answers.
+fn rcpDevice() ?ctrl_proto.Device {
+    const dev: ctrl_proto.Device = .{ .base = soc.rcp_base orelse return null };
+    return if (dev.present()) dev else null;
 }
 
 /// Return a best-effort name for an SD manufacturer ID (CID byte 0). The list

@@ -117,6 +117,7 @@ pub fn build(b: *std.Build) void {
     const var_selftest = b.option(bool, "var-selftest", "Test the EFI variable store at each boot") orelse false;
     const rt_selftest = b.option(bool, "rt-selftest", "Run the runtime variable self-test: it writes and keeps two variables in the store and ends the boot when a store exists") orelse false;
     const serial_update = b.option(bool, "serial-update", "Offer a serial update mode before the boot manager, to write block devices over the UART") orelse false;
+    const rcp = b.option(bool, "rcp", "Run the RCP server when the host sets the mode request on the river,ctrl-proto device. Needs the River checkout next to Weir") orelse false;
     const netboot_first = b.option(bool, "netboot-first", "Try the netboot before the block devices of the board. Used only when the device tree has an espressif,esp-at node") orelse false;
 
     // An initramfs to hand the Linux kernel via the LoadFile2 protocol, so it
@@ -144,6 +145,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "rt_selftest", rt_selftest);
     options.addOption(bool, "serial_update", serial_update);
     options.addOption(bool, "netboot_first", netboot_first);
+    options.addOption(bool, "rcp", rcp);
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -179,6 +181,15 @@ pub fn build(b: *std.Build) void {
 
     mod.addImport("soc", soc_mod);
     mod.addImport("conduit", conduit_mod);
+    // The RCP frame codec from River. It gets the code model of the firmware.
+    if (rcp) if (b.lazyDependency("riverctl", .{})) |dep| {
+        mod.addImport("rcp_proto", b.createModule(.{
+            .root_source_file = dep.path("src/proto.zig"),
+            .target = target,
+            .optimize = optimize,
+            .code_model = .medium,
+        }));
+    };
     if (dtb_path) |p| mod.addAnonymousImport("weir_dtb", .{ .root_source_file = p });
     if (aml_path) |p| mod.addAnonymousImport("weir_aml", .{ .root_source_file = p });
     // cwd_relative so an absolute path (e.g. a Nix store EFI binary) also works.
@@ -359,6 +370,22 @@ pub fn build(b: *std.Build) void {
     ddr_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ddr_test_mod })).step);
 
+    // The RCP handlers, tested on the host with a fake transport.
+    if (rcp) if (b.lazyDependency("riverctl", .{})) |dep| {
+        const rcp_test_mod = b.createModule(.{
+            .root_source_file = b.path("src/rcp/server.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        });
+        rcp_test_mod.addImport("rcp_proto", b.createModule(.{
+            .root_source_file = dep.path("src/proto.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }));
+        rcp_test_mod.addImport("conduit", conduit_host);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rcp_test_mod })).step);
+    };
+
     // `zig build qemu` boots the firmware under QEMU's virt machine.
     const run = b.addSystemCommand(&.{
         "qemu-system-riscv64",
@@ -408,6 +435,12 @@ pub fn build(b: *std.Build) void {
             .code_model = .medium,
         });
         fmod.addImport("boot_handoff", fsbl_handoff_mod);
+        fmod.addImport("rcp_device", b.createModule(.{
+            .root_source_file = b.path("src/rcp/ctrl_proto.zig"),
+            .target = target,
+            .optimize = optimize,
+            .code_model = .medium,
+        }));
 
         const fexe = b.addExecutable(.{ .name = "weir-fsbl", .root_module = fmod });
         fexe.entry = .{ .symbol_name = "_start" };

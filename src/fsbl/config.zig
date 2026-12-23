@@ -48,6 +48,9 @@ pub const spd_info_base = soc.spd_info_base;
 /// The status words of the DDR3 controller. Null when the build has none.
 pub const ddr3_status = soc.ddr3_status;
 
+/// The `river,ctrl-proto` device. Null when the build has none.
+pub const rcp_base = soc.rcp_base;
+
 /// The CLINT timer gives the FSBL its time base.
 pub const clint_base: usize = soc.clint_base;
 pub const timebase_hz: u64 = soc.timebase_hz;

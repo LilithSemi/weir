@@ -948,6 +948,13 @@ pub const spd_info_base: ?usize = if (!has_dt) null else blk: {
     break :blk base;
 };
 
+/// The base of the `river,ctrl-proto` device. Null when the build has none.
+pub const rcp_base: ?usize = if (!has_dt) null else blk: {
+    @setEvalBranchQuota(4_000_000);
+    const r = dt_reg.first(@embedFile("soc_dtb"), "river,ctrl-proto") orelse break :blk null;
+    break :blk @intCast(r.base);
+};
+
 /// The status words of a Harbor DDR3 controller. Null when the build has none.
 pub const ddr3_status: ?dt_reg.Region = if (!has_dt) null else blk: {
     @setEvalBranchQuota(4_000_000);

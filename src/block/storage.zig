@@ -97,9 +97,11 @@ fn infoFromCid(cid: sd_spi.Cid) Info {
 // lets the probe loop index a runtime value even when no SPI master exists.
 var spi_cards_arr: [soc.spi_count]sd_spi.SdSpi = undefined;
 const spi_cards: []sd_spi.SdSpi = &spi_cards_arr;
-// virtio transports + one per native SD/MMC host + one card per SPI master, all
-// from the device tree, and one more for a disk image in RAM.
-var entries: [soc.virtio_count + soc.sdhci_count + soc.spi_count + 1]Device = undefined;
+/// The most devices that the list holds: the virtio transports, one for each
+/// native SD/MMC host, one card for each SPI master, and a disk image in RAM.
+pub const max_devices = soc.virtio_count + soc.sdhci_count + soc.spi_count + 1;
+
+var entries: [max_devices]Device = undefined;
 // A disk image in RAM, which a new discovery must keep.
 var ram: ?Device = null;
 var ram_first = false;
