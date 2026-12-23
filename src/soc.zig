@@ -256,6 +256,16 @@ const flash_partitions_arr: [flashScan().partitions().len]FlashPartition = blk: 
 /// the lock mask.
 pub const flash_partitions: []const FlashPartition = &flash_partitions_arr;
 
+/// The partitions of the `harbor,spi-flash-port` node as a Linux `mtdparts=`
+/// argument. Under ACPI, Linux reads no partitions from the tree. The mtd id is
+/// the `label` of the port node, or `harbor-spi-flash`, the name of the Harbor
+/// driver. Empty when the tree has no port node or it has no partitions.
+pub const mtdparts: []const u8 = blk: {
+    const found = flashScan();
+    if (!found.port_found or found.osPartitions().len == 0) break :blk "";
+    break :blk flash_dt.mtdparts(if (found.port_label.len > 0) found.port_label else "harbor-spi-flash", found.osPartitions());
+};
+
 /// Index of the `river-vars` partition in `flash_partitions`.
 pub const vars_partition_index: ?usize = flash_dt.findPartition(flash_partitions, "river-vars");
 

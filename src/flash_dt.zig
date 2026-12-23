@@ -36,6 +36,14 @@ pub const Scan = struct {
     nor_reg: Reg = .{},
     nor_names: []const u8 = &.{},
     cfi_reg: Reg = .{},
+    /// True when the tree has a `harbor,spi-flash-port` node, the one the Linux
+    /// driver binds.
+    port_found: bool = false,
+    /// The `label` of the port node. Empty when it has none.
+    port_label: []const u8 = "",
+    /// The partitions of the port node, with the read-only marks for the OS.
+    os_count: usize = 0,
+    os_parts: [max_partitions]Partition = @splat(.{ .label = "", .offset = 0, .size = 0, .read_only = false }),
     /// Number of partitions found. It can exceed `max_partitions`.
     count: usize = 0,
     /// True when a partition node has a `reg` that does not decode.
@@ -60,6 +68,11 @@ pub const Scan = struct {
     pub fn partitions(found: *const Scan) []const Partition {
         return found.parts[0..@min(found.count, max_partitions)];
     }
+
+    /// The partitions of the port node, in device tree order.
+    pub fn osPartitions(found: *const Scan) []const Partition {
+        return found.os_parts[0..@min(found.os_count, max_partitions)];
+    }
 };
 
 const Frame = struct {
@@ -75,6 +88,7 @@ const Frame = struct {
     label: []const u8 = "",
     read_only: bool = false,
     is_nor: bool = false,
+    is_port: bool = false,
     is_cfi: bool = false,
     is_fixed_partitions: bool = false,
 };
@@ -108,6 +122,7 @@ pub fn scan(dtb: []const u8) Scan {
     var stack: [max_depth]Frame = @splat(.{});
     var sp: usize = 0;
     var nor_taken = false;
+    var port_taken = false;
     var cfi_taken = false;
     while (it.next() catch return out) |event| switch (event) {
         .begin => |bg| {
@@ -139,6 +154,10 @@ pub fn scan(dtb: []const u8) Scan {
                     node.is_nor = true;
                     nor_taken = true;
                 }
+                if (!port_taken and hasString(p.value, "harbor,spi-flash-port")) {
+                    node.is_port = true;
+                    port_taken = true;
+                }
                 if (!cfi_taken and hasString(p.value, "cfi-flash")) {
                     node.is_cfi = true;
                     cfi_taken = true;
@@ -159,10 +178,30 @@ pub fn scan(dtb: []const u8) Scan {
                 out.nor_reg = reg;
                 out.nor_names = node.reg_names;
             }
+            if (node.is_port) {
+                out.port_found = true;
+                out.port_label = node.label;
+            }
             if (node.is_cfi) out.cfi_reg = reg;
+            const is_partition = std.mem.startsWith(u8, node.name, "partition@");
             const under_flash = parent.is_nor or
                 (parent.is_fixed_partitions and sp >= 2 and grandparent.is_nor);
-            if (under_flash and std.mem.startsWith(u8, node.name, "partition@")) {
+            const under_port = parent.is_port or
+                (parent.is_fixed_partitions and sp >= 2 and grandparent.is_port);
+            if (under_port and is_partition) {
+                const r = reg.entry(0) orelse blk: {
+                    out.malformed = true;
+                    break :blk Region{ .base = 0, .size = 0 };
+                };
+                if (out.os_count < max_partitions) out.os_parts[out.os_count] = .{
+                    .label = node.label,
+                    .offset = r.base,
+                    .size = r.size,
+                    .read_only = node.read_only,
+                };
+                out.os_count += 1;
+            }
+            if (under_flash and is_partition) {
                 // A partition that does not decode keeps its slot, so the later
                 // indices stay equal to the hardware bit numbers.
                 const r = reg.entry(0) orelse blk: {
@@ -187,6 +226,35 @@ pub fn scan(dtb: []const u8) Scan {
 pub fn findPartition(parts: []const Partition, label: []const u8) ?usize {
     for (parts, 0..) |p, i| if (std.mem.eql(u8, p.label, label)) return i;
     return null;
+}
+
+/// The Linux `mtdparts=` argument for these partitions, as
+/// `mtdparts=<mtd_id>:<size>[@<offset>](<label>)[ro],...`. An offset is given only
+/// where a partition does not start at the end of the one before it.
+pub fn mtdparts(comptime mtd_id: []const u8, comptime parts: []const Partition) []const u8 {
+    comptime {
+        var out: []const u8 = "mtdparts=" ++ mtd_id ++ ":";
+        var end: u64 = 0;
+        for (parts, 0..) |p, i| {
+            if (std.mem.indexOfAny(u8, p.label, ",():") != null)
+                @compileError("the flash partition label '" ++ p.label ++ "' cannot go in mtdparts");
+            if (i > 0) out = out ++ ",";
+            out = out ++ mtdSize(p.size);
+            if (p.offset != end) out = out ++ "@" ++ mtdSize(p.offset);
+            if (p.label.len > 0) out = out ++ "(" ++ p.label ++ ")";
+            if (p.read_only) out = out ++ "ro";
+            end = p.offset + p.size;
+        }
+        return out;
+    }
+}
+
+fn mtdSize(comptime v: u64) []const u8 {
+    const mib = 1 << 20;
+    const kib = 1 << 10;
+    if (v != 0 and v % mib == 0) return std.fmt.comptimePrint("{d}M", .{v / mib});
+    if (v != 0 and v % kib == 0) return std.fmt.comptimePrint("{d}k", .{v / kib});
+    return std.fmt.comptimePrint("{d}", .{v});
 }
 
 const testing = std.testing;
@@ -453,4 +521,77 @@ test "partitions scanned at comptime are usable at run time" {
     try testing.expectEqual(@as(usize, 2), slice.len);
     try testing.expectEqualStrings("alpha", slice[0].label);
     try testing.expectEqual(@as(u64, 0x2000), slice[1].size);
+}
+
+test "mtdparts lists the partitions with sizes in M and k" {
+    const parts = [_]Partition{
+        .{ .label = "fpga-bitstream", .offset = 0, .size = 0xb00000, .read_only = false },
+        .{ .label = "river-fsbl", .offset = 0xb00000, .size = 0x100000, .read_only = false },
+        .{ .label = "river-firmware", .offset = 0xc00000, .size = 0x200000, .read_only = false },
+        .{ .label = "river-vars", .offset = 0xe00000, .size = 0x40000, .read_only = true },
+    };
+    try testing.expectEqualStrings(
+        "mtdparts=spi0.0:11M(fpga-bitstream),1M(river-fsbl),2M(river-firmware),256k(river-vars)ro",
+        comptime mtdparts("spi0.0", &parts),
+    );
+}
+
+test "mtdparts gives the offset after a gap" {
+    const parts = [_]Partition{
+        .{ .label = "a", .offset = 0x1000, .size = 0x10000, .read_only = false },
+        .{ .label = "b", .offset = 0x11000, .size = 0x1234, .read_only = false },
+        .{ .label = "c", .offset = 0x800000, .size = 0x40000, .read_only = false },
+    };
+    try testing.expectEqualStrings(
+        "mtdparts=nor:64k@4k(a),4660(b),256k@8M(c)",
+        comptime mtdparts("nor", &parts),
+    );
+}
+
+test "the port node gives the os partitions and its label" {
+    var b = dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try b.beginNode("flash@20000000");
+    try b.propString("compatible", "jedec,spi-nor");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try addPartition(&b, "partition@0", "river-fsbl", 0, 0x100000, false);
+    try b.endNode();
+    try b.beginNode("flash-port@10030000");
+    try b.propString("compatible", "harbor,spi-flash-port");
+    try b.propString("label", "nor0");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try b.beginNode("partitions");
+    try b.propString("compatible", "fixed-partitions");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try addPartition(&b, "partition@0", "river-fsbl", 0, 0x100000, false);
+    try addPartition(&b, "partition@100000", "river-vars", 0x100000, 0x40000, true);
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+
+    const found = scan(dtb);
+    try testing.expect(found.port_found);
+    try testing.expectEqualStrings("nor0", found.port_label);
+    try testing.expectEqual(@as(usize, 1), found.partitions().len);
+    const os = found.osPartitions();
+    try testing.expectEqual(@as(usize, 2), os.len);
+    try testing.expectEqualStrings("river-vars", os[1].label);
+    try testing.expectEqual(@as(u64, 0x100000), os[1].offset);
+    try testing.expect(os[1].read_only);
+}
+
+test "a tree with no port node has no os partitions" {
+    const dtb = try flashTree(testing.allocator, .{});
+    defer testing.allocator.free(dtb);
+    const found = scan(dtb);
+    try testing.expect(!found.port_found);
+    try testing.expectEqual(@as(usize, 0), found.osPartitions().len);
 }

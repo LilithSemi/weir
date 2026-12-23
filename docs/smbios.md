@@ -18,7 +18,26 @@ Weir builds the structures the DMI core needs:
 - Chassis.
 - Processor.
 - Memory.
-- OEM strings (type 11), when the board file names an FPGA part.
+- OEM strings (type 11), when the board file names an FPGA part or the device
+  tree has a `harbor,spi-flash-port` node with partitions.
+
+## Flash partitions for Linux
+
+Under ACPI, Linux does not read the flash partitions from the device tree. Weir
+puts the partitions of the `harbor,spi-flash-port` node in two OEM strings as a
+`mtdparts=` argument:
+
+```
+io.systemd.boot.kernel-cmdline-extra=mtdparts=harbor-spi-flash:11M(fpga-bitstream),1M(river-fsbl),2M(river-firmware),256k(river-vars)
+io.systemd.stub.kernel-cmdline-extra=mtdparts=harbor-spi-flash:11M(fpga-bitstream),1M(river-fsbl),2M(river-firmware),256k(river-vars)
+```
+
+systemd-boot adds the first one to the command line of each type 1 entry. The
+systemd stub adds the second one for a unified kernel image. The mtd id is the
+`label` of the port node, or `harbor-spi-flash`, the name that the Harbor
+Linux driver gives the flash. A partition with `read-only` gets `ro`. A tree
+with no port node gets no string, because Linux has no driver for the flash then.
+The kernel needs `CONFIG_MTD_CMDLINE_PARTS`.
 
 ## Board identity
 

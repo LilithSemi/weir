@@ -34,6 +34,7 @@ fn assembled() tbl.Assembled {
         .release_date = config.bios_date,
         .soc_model = soc.model,
         .cpu_model = soc.cpu_model,
+        .kernel_cmdline_extra = soc.mtdparts,
     });
 }
 

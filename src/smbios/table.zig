@@ -19,6 +19,9 @@ pub const Firmware = struct {
     release_date: []const u8,
     soc_model: []const u8 = "River",
     cpu_model: []const u8 = "River",
+    /// Arguments that systemd-boot and the systemd stub add to the kernel
+    /// command line, from OEM strings. Empty adds none.
+    kernel_cmdline_extra: []const u8 = "",
 };
 
 pub const Assembled = struct {
@@ -191,15 +194,23 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         };
         _ = a.add(processor, s);
     }
-    if (info.board) |b| if (b.fpga_part.len > 0) {
+    {
         var s: Strings = .{};
-        _ = s.add("fpga=" ++ b.fpga_part);
-        const oem: structs.OemStrings = .{
-            .header = .of(structs.OemStrings, handle.oem_strings),
-            .count = s.count,
+        if (info.board) |b| if (b.fpga_part.len > 0) {
+            _ = s.add("fpga=" ++ b.fpga_part);
         };
-        _ = a.add(oem, s);
-    };
+        if (fw.kernel_cmdline_extra.len > 0) {
+            _ = s.add("io.systemd.boot.kernel-cmdline-extra=" ++ fw.kernel_cmdline_extra);
+            _ = s.add("io.systemd.stub.kernel-cmdline-extra=" ++ fw.kernel_cmdline_extra);
+        }
+        if (s.count > 0) {
+            const oem: structs.OemStrings = .{
+                .header = .of(structs.OemStrings, handle.oem_strings),
+                .count = s.count,
+            };
+            _ = a.add(oem, s);
+        }
+    }
 
     const memories: []const Memory = if (info.memory.len == 0) &default_memory else info.memory;
 
@@ -471,6 +482,17 @@ test "a Harbor board file fills the processor, memory and board structures" {
     try std.testing.expectEqual(@as(u8, 0x18), dimm.formatted[18]); // DDR3
     try std.testing.expectEqualStrings("00000000", dimm.string(4));
     try std.testing.expectEqual(@as(usize, 20), dimm.string(6).len);
+}
+
+test "a kernel command line extra adds the systemd OEM strings after the fpga string" {
+    const info: BoardInfo = @import("testdata/kc705.board.zon");
+    const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .kernel_cmdline_extra = "mtdparts=spi0.0:11M(fpga-bitstream)" };
+    const a = comptime assemble(info, fw);
+    const oem = find(a.bytes, 11, 0).?;
+    try std.testing.expectEqual(@as(u8, 3), oem.formatted[4]);
+    try std.testing.expectEqualStrings("fpga=xc7k325t-ffg900", oem.string(1));
+    try std.testing.expectEqualStrings("io.systemd.boot.kernel-cmdline-extra=mtdparts=spi0.0:11M(fpga-bitstream)", oem.string(2));
+    try std.testing.expectEqualStrings("io.systemd.stub.kernel-cmdline-extra=mtdparts=spi0.0:11M(fpga-bitstream)", oem.string(3));
 }
 
 test "a soldered memory keeps its build-time size at boot" {
