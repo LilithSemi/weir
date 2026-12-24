@@ -114,8 +114,10 @@ fn tryDevice(sd: storage.Device, i: usize, buf: []u8) ?pe.Loaded {
 fn publish(sd: storage.Device, part: block.Partition) void {
     blockio.setBootMedia(@backingInt(sd.kind), sd.base);
     if (handledb.create()) |h| {
-        if (simplefs.install(h, part))
+        if (simplefs.install(h, part)) {
+            uefi.setBootDevice(h);
             console.out.writeAll("[boot] ESP published via Simple File System\n") catch {};
+        }
     }
 }
 

@@ -34,6 +34,7 @@ const config = @import("../config.zig");
 const images = @import("images.zig");
 const image_ctx = @import("image_ctx.zig");
 const timer = @import("timer.zig");
+const devpath = @import("devpath.zig");
 
 const Status = uefi.Status;
 const tables = uefi.tables;
@@ -820,38 +821,53 @@ fn exitApp(
 
 // --- Image loading ----------------------------------------------------------
 
-/// Pull the file path out of a device path as an ASCII string into `out`. A
-/// bootloader builds `<device nodes>/FilePath(\EFI\...\kernel.efi)/End`, so walk
-/// the nodes and return the first Media/FilePath (type 4, subtype 4) payload.
-fn devicePathFile(dp: [*]const u8, out: []u8) ?[]const u8 {
-    var p: usize = 0;
-    // A device path is short. Bound the walk well above any real one so a
-    // malformed path (no End node) cannot run off into unrelated memory.
-    while (p + 4 <= 4096) {
-        const dtype = dp[p];
-        const subtype = dp[p + 1];
-        const len = @as(usize, dp[p + 2]) | (@as(usize, dp[p + 3]) << 8);
-        if (len < 4) return null;
-        if (dtype == 0x7f) return null; // end of device path, no file node
-        if (dtype == 0x04 and subtype == 0x04) {
-            var n: usize = 0;
-            var q: usize = p + 4;
-            while (q + 2 <= p + len and n + 1 < out.len) : (q += 2) {
-                const ch = @as(u16, dp[q]) | (@as(u16, dp[q + 1]) << 8);
-                if (ch == 0) break;
-                out[n] = if (ch < 0x80) @intCast(ch) else '?';
-                n += 1;
-            }
-            return out[0..n];
-        }
-        p += len;
-    }
-    return null;
+/// Reads a whole file of a volume that has no FAT driver. It sets `out` to the
+/// file bytes, which must stay valid until LoadImage returns.
+pub const VolumeReader = *const fn (path: []const u8, out: *[]const u8) bool;
+
+var reader_volume: ?*handledb.Handle = null;
+var volume_reader: ?VolumeReader = null;
+
+/// LoadImage reads a path on the volume of `handle` through `read`. The other
+/// paths go to the mounted FAT volume.
+pub fn setVolumeReader(handle: *handledb.Handle, read: VolumeReader) void {
+    reader_volume = handle;
+    volume_reader = read;
 }
 
-/// LoadImage: load an EFI image the bootloader hands us, from an explicit source
-/// buffer or from the file named by `device_path` on the ESP. The image lands in
-/// a fresh region so it never overwrites the still-running caller at LOAD_BASE.
+// The handle that the boot manager published for the boot device.
+var boot_device: ?*handledb.Handle = null;
+
+pub fn setBootDevice(handle: *handledb.Handle) void {
+    boot_device = handle;
+}
+
+/// Where a LoadImage device path points: the volume handle whose device path
+/// is the longest prefix, or null, and the offset of the file path node.
+const ImageSource = struct { volume: ?*handledb.Handle, path: []const u8, file_at: usize };
+
+fn imageSource(device_path: *const anyopaque) ?ImageSource {
+    const view = @as([*]const u8, @ptrCast(device_path))[0..devpath.max_len];
+    const path = view[0 .. devpath.totalLen(view) orelse return null];
+    var hs: [32]*handledb.Handle = undefined;
+    const guid = &uefi.protocol.DevicePath.guid;
+    const n = @min(handledb.locateHandles(guid, &hs), hs.len);
+    var prefixes: [hs.len][]const u8 = undefined;
+    for (hs[0..n], prefixes[0..n]) |h, *p| {
+        const iface: [*]const u8 = @ptrCast(handledb.handleProtocol(h, guid).?);
+        const own = iface[0..devpath.max_len];
+        p.* = own[0 .. devpath.instanceLen(own) orelse 0];
+    }
+    if (devpath.longestPrefix(path, prefixes[0..n])) |i| {
+        return .{ .volume = hs[i], .path = path, .file_at = prefixes[i].len };
+    }
+    const file_at = devpath.firstFilePath(path) orelse return null;
+    return .{ .volume = null, .path = path, .file_at = file_at };
+}
+
+/// LoadImage: load an EFI image from an explicit source buffer or from the file
+/// that `device_path` names. The image lands in a fresh region so it never
+/// overwrites the still-running caller at LOAD_BASE.
 fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
     boot_policy: bool,
     parent: uefi.Handle,
@@ -861,11 +877,16 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
     out_handle: *uefi.Handle,
 ) callconv(.c) usize {
     _ = boot_policy;
-    _ = parent;
     tr("loadImage");
 
+    const source: ?ImageSource = if (device_path) |dp| imageSource(dp) else null;
+    // A file path too long for the slot fails a load by path. A load from a
+    // buffer gives the image the end path.
+    const path_fits = if (source) |s| s.path.len - s.file_at <= images.file_path_max else false;
+    if (source != null and source_buffer == null and !path_fits) return @backingInt(Status.out_of_resources);
+
     // The image bytes: an explicit buffer, or the file the device path names.
-    // A file goes to a scratch block that is freed once the image is loaded.
+    // A FAT file goes to a scratch block that is freed once the image is loaded.
     var scratch: ?Region = null;
     defer if (scratch) |s| {
         _ = pages.free(s.start, s.end - s.start, .firmware);
@@ -874,18 +895,21 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
         if (source_size == 0) return @backingInt(Status.invalid_parameter);
         break :blk sb[0..source_size];
     } else blk: {
-        const dp = device_path orelse return @backingInt(Status.invalid_parameter);
+        if (device_path == null) return @backingInt(Status.invalid_parameter);
+        const s = source orelse return not_found;
         var name_buf: [256]u8 = undefined;
-        const path = devicePathFile(@ptrCast(dp), &name_buf) orelse return not_found;
+        const path = devpath.fileName(s.path, s.file_at, &name_buf) orelse return not_found;
+        if (s.volume != null and s.volume == reader_volume) {
+            var bytes: []const u8 = &.{};
+            if (!volume_reader.?(path, &bytes)) return not_found;
+            break :blk bytes;
+        }
         const fsize = fat.fileSize(path) orelse return not_found;
         const ssize = wholePages(fsize) orelse return @backingInt(Status.out_of_resources);
         const sbase = pages.alloc(ssize, 4096, pages.end, boot_data_tag) orelse return @backingInt(Status.out_of_resources);
         scratch = .{ .start = sbase, .end = sbase + ssize };
         const sbuf = @as([*]u8, @ptrFromInt(sbase))[0..fsize];
-        // A multi-MiB image over polled SPI takes many seconds. Announce the read
-        // so a slow load reads as progress, not a hang.
-        const got_opt = fat.readFile(path, sbuf);
-        const got = got_opt orelse return @backingInt(Status.device_error);
+        const got = fat.readFile(path, sbuf) orelse return @backingInt(Status.device_error);
         if (got != fsize) return @backingInt(Status.device_error);
         break :blk sbuf;
     };
@@ -907,14 +931,24 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
     slot.entry = loaded.entry;
     slot.block_start = base;
     slot.block_end = base + block_size;
-    // The app reads its own LoadedImage (and sets load_options for the command
-    // line) before StartImage, so publish one on the new handle.
+    var file_path: *uefi.protocol.DevicePath = &end_path;
+    var device_handle = loaded_image.device_handle;
+    if (source) |s| {
+        if (path_fits) {
+            const node = s.path[s.file_at..];
+            @memcpy(slot.file_path[0..node.len], node);
+            file_path = @ptrCast(&slot.file_path);
+        }
+        if (s.volume) |v| device_handle = @ptrCast(v);
+    }
+    // The caller reads the LoadedImage of the new image and sets its load
+    // options before StartImage, so publish one on the new handle.
     slot.li = .{
         .revision = 0x1000,
-        .parent_handle = imageHandle(),
+        .parent_handle = parent,
         .system_table = &system_table,
-        .device_handle = loaded_image.device_handle,
-        .file_path = &end_path,
+        .device_handle = device_handle,
+        .file_path = file_path,
         .reserved = @ptrCast(&image_marker),
         .load_options_size = 0,
         .load_options = null,
@@ -1535,16 +1569,18 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         _ = blockio.install(); // zippy:ignore discarded_error - no disk is acceptable
     }
 
-    // The loaded image's device handle is the ESP volume. systemd-boot opens
-    // Simple File System on it to read \loader\entries, so prefer a handle that
-    // carries Simple File System. The boot manager put both Block I/O and Simple
-    // File System on the ESP handle, so this also satisfies a Block I/O match
-    // (Limine). Fall back to a bare Block I/O handle when no volume was published.
+    // The loaded image's device handle is the ESP volume that the boot manager
+    // published. systemd-boot opens Simple File System on it to read
+    // \loader\entries, and Limine matches its Block I/O. With no boot device,
+    // prefer a handle that carries Simple File System, then a bare Block I/O
+    // handle.
     var sfs_hs: [4]*handledb.Handle = undefined;
     const n_sfs = handledb.locateHandles(&uefi.protocol.SimpleFileSystem.guid, &sfs_hs);
     var bio_hs: [4]*handledb.Handle = undefined;
     const n_bio = handledb.locateHandles(&uefi.protocol.BlockIo.guid, &bio_hs);
-    if (n_sfs > 0) {
+    if (boot_device) |h| {
+        loaded_image.device_handle = @ptrCast(h);
+    } else if (n_sfs > 0) {
         loaded_image.device_handle = @ptrCast(sfs_hs[0]);
     } else if (n_bio > 0) {
         loaded_image.device_handle = @ptrCast(bio_hs[0]);
