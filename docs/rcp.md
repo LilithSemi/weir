@@ -45,7 +45,7 @@ A build without `-Drcp` prints that it has no RCP server and boots as usual.
 | BLK_HASH | The SHA-256 of `count` blocks. |
 | NET_UP | The network address, the port and the token. JTAG only. See below. |
 | HELLO | Empty. TCP only. It must be the first request. |
-| REBOOT | Empty, then a reset. The mode request stays set only with `stay_rcp`. |
+| REBOOT | Empty, then a reset. With the `shell` mode, the Weir Shell starts with no reset (see [apps.md](apps.md)). The mode request stays set only with `stay_rcp`. |
 
 `dev` is the index in the list of block devices that the storage report shows.
 An error reply has one of these codes:

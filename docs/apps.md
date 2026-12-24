@@ -1,0 +1,115 @@
+# Weir apps
+
+Weir embeds a read-only volume of EFI apps in the firmware image. The first app
+is the Weir Shell, a small UEFI shell. It starts when no other boot entry
+boots, and it can start the other apps.
+
+## The apps volume
+
+The build packs the volume with `tools/appfs_pack.zig`. The format is in
+`src/apps/format.zig`: a 16 byte header with the magic `WAPP`, a table of
+80 byte entries sorted by path, and the file data. A path has at most 63 bytes.
+
+The firmware shows the volume to apps as `fs0` with the Simple File System
+protocol. The volume label is `WEIR`. The apps are in `\EFI\apps`:
+
+```
+\EFI\apps\shell.efi
+\EFI\apps\<name>.efi
+\startup.nsh
+```
+
+These build options fill the volume:
+
+| Option | Meaning |
+| --- | --- |
+| `-Dapps=NAME` | Build `apps/NAME/main.zig` and add it as `\EFI\apps\NAME.efi`. Give the option again for each app. The default is `shell`. `-Dapps=` gives no in-tree app. |
+| `-Dapp-files=PATH` | Add a prebuilt EFI file as `\EFI\apps\<file name>`. Give the option again for each file. |
+| `-Dstartup-nsh=PATH` | Add a file as `\startup.nsh`. The Weir Shell runs it at start. |
+
+When the volume is empty, the image has no apps volume and no Weir Shell. The
+build also installs each in-tree app to `zig-out/apps`.
+
+## The boot order
+
+The Weir Shell is the last boot entry. See [boot-flow.md](boot-flow.md). It
+starts first in these cases:
+
+- An ESC byte (0x1b) waits on the console when Weir starts the boot entries.
+  Weir reads one byte and drops it. Any other byte does not change the order.
+- The host sent an RCP REBOOT request with the `shell` mode. Weir then does
+  not reset the board. See [rcp.md](rcp.md).
+
+When the shell runs first and exits, Weir tries the other entries, and the
+shell does not run again at the end. Console input is on while the shell and
+the apps that it starts run.
+
+When the shell starts, Weir gives it the volumes in this order:
+
+1. `fs0`, the apps volume.
+2. The FAT volume of each block device: the ESP, else the first GPT partition,
+   else the whole disk. These are `fs1`, `fs2` and on.
+3. The other block devices with no FAT volume, as `blk0`, `blk1` and on. A
+   disk with a GPT also shows as a `blkN` map.
+
+When Weir finds a block device, it writes `[boot] Weir Shell: N block devices,
+M FAT volumes` as it gives the disks to the shell.
+
+## The shell
+
+At start, the shell runs `\startup.nsh` of the apps volume. Then it runs
+`\startup.nsh` of the first other file system that has one. ESC in 1 s skips
+that second script. A shell that another shell started runs no script.
+
+A line has at most 256 characters and 32 words. Quotes keep spaces in a word.
+`%name%` gives the value of a shell variable, and `%lasterror%` gives the
+status of the last command in hex. The arrow keys move in the line and in the
+last 16 lines. Ctrl-C stops `ls`, `cat`, `dh` and `dmpstore`.
+
+A word that is not a command names an app. The shell looks for the path, with
+`.efi` added when the name has no extension. Then it looks in `\EFI\apps` of
+the shell volume. The app gets the line as its load options and the words
+through the Shell Parameters protocol. Its exit status becomes `%lasterror%`.
+
+| Command | Meaning |
+| --- | --- |
+| `map` | List the volumes, fsN and blkN. |
+| `fsN:` | Go to volume N. |
+| `cd [path]` | Change the directory, or show it. |
+| `ls [path]` | List a directory. |
+| `cat file...` | Print files. A file can be UTF-8, or UTF-16 with a BOM. |
+| `echo words...` | Print the words. |
+| `set [name value]`, `set -d name` | List, set or remove variables. |
+| `memmap` | List the memory map: the type, the start, the pages and the attributes. |
+| `dh` | List the handles and the protocols on each. A protocol that the shell does not know shows as its GUID. |
+| `mm addr [value] [-w 1\|2\|4\|8]` | Read memory, or write `value`. The width is in bytes, and the default is 4. The address must be aligned to the width. A number is decimal, or hex after `0x`. |
+| `dmpstore` | List the EFI variables: the name, the GUID, the attributes, the size and a hex dump. The dump stops after 256 bytes. |
+| `reset [-c\|-w\|-s]` | Do a cold reset (the default), a warm reset, or a shutdown, through `ResetSystem`. |
+| `help` | List the commands. |
+| `exit` | Leave the shell with the last status. |
+
+`mm` writes the address and the value before a write. A write to a device can
+stop the board, so this line shows the last write.
+
+## Limits
+
+- The shell and its apps run one at a time on the boot hart. An app that never
+  returns stops the boot, and only a reset stops it.
+- `mm` reads and writes with no check of the address. A read or a write of an
+  address with no device can stop the board.
+- The volumes are read-only.
+- `map` shows a label only for the apps volume.
+- Weir finds one virtio-blk disk.
+
+## Test on QEMU
+
+`zig build qemu-test` runs the scripts in `test/qemu`. `sys.script` tests the
+system commands. `disk.script`, `gpt.script` and `reset.script` need the QEMU
+`virt` device tree, and the disk scripts also need mtools and sfdisk:
+
+```
+qemu-system-riscv64 -machine virt,dumpdtb=riscv-virt.dtb -smp 1 -m 2G
+zig build qemu-test -Ddtb=riscv-virt.dtb
+```
+
+Without the tree, these scripts do not run.

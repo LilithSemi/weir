@@ -53,7 +53,8 @@ pointers. See [uefi.md](uefi.md).
 If an ESC byte (0x1b) waits on the console at this point, the Weir Shell starts
 first. Weir does not wait for a key. It reads one byte and drops it, also when
 it is ESC, so the shell does not get it as its first key. Weir drops any other
-byte and keeps the normal order.
+byte and keeps the normal order. An RCP REBOOT request with the `shell` mode
+also starts the shell first. See [apps.md](apps.md).
 
 It then tries the boot sources in priority order:
 

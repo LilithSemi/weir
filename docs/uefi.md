@@ -28,8 +28,14 @@ Weir implements the memory, protocol, and hand-off calls a loader needs:
   `ExitBootServices` returns `EFI_INVALID_PARAMETER` when the map key is not
   the key of the current map.
 - `InstallProtocolInterface`, `HandleProtocol`, `OpenProtocol`, `LocateProtocol`,
+  `LocateHandle` and `LocateHandleBuffer` (by protocol or all handles),
+  `ProtocolsPerHandle`,
   and `LocateDevicePath`.
 - `InstallConfigurationTable`, `CopyMem`, and `SetMem`.
+- `CreateEvent`, `CreateEventEx`, `SetTimer`, `WaitForEvent`, `CheckEvent`,
+  `SignalEvent`, `CloseEvent` and `Stall`. Weir polls the timer and the console
+  keys, and uses no interrupts.
+- `LoadImage`, `StartImage`, `Exit` and `UnloadImage`. See [Images](#images).
 
 ## Runtime Services
 

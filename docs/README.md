@@ -17,5 +17,6 @@
 - [serial-update.md](serial-update.md) - writing the boot storage over the UART.
 - [netboot.md](netboot.md) - booting a disk image from an HTTP server.
 - [rcp.md](rcp.md) - writing and checking the block devices over JTAG with riverctl.
+- [apps.md](apps.md) - the embedded apps volume and the Weir Shell.
 - [devices.md](devices.md) - the devices Weir runs on, and their status.
 - [glossary.md](glossary.md) - short definitions of the terms used in these docs.
