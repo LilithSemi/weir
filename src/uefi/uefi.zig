@@ -31,6 +31,9 @@ const tcg2 = @import("../tpm/tcg2.zig");
 const time = @import("../time.zig");
 const copy_mem = @import("copy_mem.zig");
 const config = @import("../config.zig");
+const images = @import("images.zig");
+const image_ctx = @import("image_ctx.zig");
+const timer = @import("timer.zig");
 
 const Status = uefi.Status;
 const tables = uefi.tables;
@@ -189,35 +192,10 @@ fn wholePages(size: usize) ?usize {
 
 const ok = @backingInt(Status.success);
 
-// Images loaded through the LoadImage boot service (the bootloader loading a
-// kernel). Each keeps its entry point and a LoadedImage protocol the app reads
-// and edits (systemd-boot sets the kernel command line on it before StartImage).
-const MAX_LOADED_IMAGES = 4;
-const LoadedImage = struct {
-    used: bool = false,
-    handle: ?*handledb.Handle = null,
-    entry: usize = 0,
-    /// The pool block that holds the image.
-    block: Region = .{ .start = 0, .end = 0 },
-    /// UnloadImage keeps the block of a started image, as its code can still run.
-    started: bool = false,
-    li: uefi.protocol.LoadedImage = undefined, // zippy:ignore unsafe_undefined
-};
-var loaded_images: [MAX_LOADED_IMAGES]LoadedImage = undefined;
-
-fn loadedImageSlot() ?*LoadedImage {
-    for (&loaded_images) |*a| {
-        if (!a.used) return a;
-    }
-    return null;
-}
-
-fn findLoadedImage(h: *handledb.Handle) ?*LoadedImage {
-    for (&loaded_images) |*a| {
-        if (a.used and a.handle == h) return a;
-    }
-    return null;
-}
+// Images loaded through the LoadImage boot service. Each keeps a LoadedImage
+// protocol that the caller reads and edits (systemd-boot sets the kernel
+// command line on it before StartImage).
+var loaded_images: images.Table = .{};
 
 /// Toggle to trace the app's boot-service call sequence.
 const trace = false;
@@ -772,7 +750,7 @@ fn stall(microseconds: usize) callconv(.c) usize {
     // into CLINT ticks through the SoC timebase, so the delay holds on a board
     // whose mtime does not run at 10 MHz.
     const target = clint.time() + timerTicks(@as(u64, microseconds) * 10);
-    while (clint.time() < target) {}
+    while (clint.time() < target) pollTimers();
     return ok;
 }
 
@@ -817,17 +795,27 @@ fn restoreTpl(old_tpl: usize) callconv(.c) void {
     _ = old_tpl;
 }
 
+extern fn weirPayloadReturn() callconv(.c) noreturn;
+
+/// Exit: return from the StartImage call of the running image, with `status`
+/// and the exit data. The data is pool memory that the StartImage caller frees.
 fn exitApp(
     image: uefi.Handle,
     status: usize,
     data_size: usize,
     data: ?*const anyopaque,
 ) callconv(.c) usize {
-    _ = image;
-    _ = status;
-    _ = data_size;
-    _ = data;
-    sbiReset(.shutdown);
+    tr("exit");
+    const h: *handledb.Handle = @ptrCast(@alignCast(image));
+    // The first image has no StartImage call to return to. Its Exit does what
+    // a return from its entry does.
+    if (loaded_images.current == null and image == imageHandle()) weirPayloadReturn();
+    const slot = loaded_images.exiting(h) orelse return @backingInt(Status.invalid_parameter);
+    // Exit data comes with an error status only.
+    const keep_data = status != ok and data != null;
+    slot.exit_data_size = if (keep_data) data_size else 0;
+    slot.exit_data = if (keep_data) data else null;
+    image_ctx.restore(&slot.ctx, status);
 }
 
 // --- Image loading ----------------------------------------------------------
@@ -913,14 +901,12 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
     };
     const loaded = pe.loadAt(src, base, image_size) catch return @backingInt(Status.load_error);
 
-    const slot = loadedImageSlot() orelse return @backingInt(Status.out_of_resources);
-    const h = handledb.create() orelse return @backingInt(Status.out_of_resources);
+    const slot = loaded_images.claim() orelse return @backingInt(Status.out_of_resources);
+    const h = slot.handle.?;
     keep_image = true;
-    slot.used = true;
-    slot.handle = h;
     slot.entry = loaded.entry;
-    slot.block = .{ .start = base, .end = base + block_size };
-    slot.started = false;
+    slot.block_start = base;
+    slot.block_end = base + block_size;
     // The app reads its own LoadedImage (and sets load_options for the command
     // line) before StartImage, so publish one on the new handle.
     slot.li = .{
@@ -947,30 +933,46 @@ fn ticksToUs(ticks: u64) u64 {
     return if (soc.timebase_hz == 0) 0 else ticks * 1_000_000 / soc.timebase_hz;
 }
 
-/// StartImage: enter a loaded image in S-mode, exactly as an EFI loader would,
-/// with a0 = its image handle and a1 = the system table. It returns only if it
-/// does not boot (a kernel calls ExitBootServices and never comes back).
-fn startImage(image: uefi.Handle, exit_data_size: ?*usize, exit_data: ?*[*]u16) callconv(.c) usize {
+/// StartImage: enter a loaded image in S-mode with a0 = its image handle and
+/// a1 = the system table. A return from the entry and an Exit both come back
+/// here with the status. A kernel that calls ExitBootServices never returns.
+fn startImage(image: uefi.Handle, exit_data_size: ?*usize, exit_data: ?*?*const anyopaque) callconv(.c) usize {
     tr("startImage");
-    _ = exit_data;
-    if (exit_data_size) |s| s.* = 0;
     const h: *handledb.Handle = @ptrCast(@alignCast(image));
-    const slot = findLoadedImage(h) orelse return @backingInt(Status.invalid_parameter);
-    const EntryFn = *const fn (uefi.Handle, *tables.SystemTable) callconv(.c) Status;
-    const entry: EntryFn = @ptrFromInt(slot.entry);
-    slot.started = true;
-    return @backingInt(entry(image, &system_table));
+    const slot = loaded_images.find(h) orelse return @backingInt(Status.invalid_parameter);
+    if (slot.started) return @backingInt(Status.invalid_parameter);
+    slot.exit_data_size = 0;
+    slot.exit_data = null;
+    // An Exit from a timer notify skips the end of pollTimers.
+    const notifying = in_timer_notify;
+    loaded_images.enter(slot);
+    const status = image_ctx.call(&slot.ctx, slot.entry, image, &system_table);
+    loaded_images.leave(slot);
+    in_timer_notify = notifying;
+    if (exit_data_size) |s| s.* = slot.exit_data_size;
+    if (exit_data) |d| d.* = slot.exit_data;
+    return status;
 }
 
-/// UnloadImage: drop a loaded image. This frees the registry slot and the
-/// handle, and the image block when the image was never started.
+/// UnloadImage: free the slot, the handle and the image block of an image
+/// that does not run. A started driver stays in memory.
 fn unloadImage(image: uefi.Handle) callconv(.c) usize {
     const h: *handledb.Handle = @ptrCast(@alignCast(image));
-    if (findLoadedImage(h)) |slot| {
-        slot.used = false;
-        if (slot.handle) |hh| hh.used = false;
-        if (!slot.started) _ = pages.free(slot.block.start, slot.block.end - slot.block.start, .firmware);
+    const slot = loaded_images.find(h) orelse return @backingInt(Status.invalid_parameter);
+    const block = @as([*]const u8, @ptrFromInt(slot.block_start))[0 .. slot.block_end - slot.block_start];
+    switch (images.unloadRule(slot.running, slot.started, images.peSubsystem(block))) {
+        .running => return @backingInt(Status.invalid_parameter),
+        .resident => return @backingInt(Status.unsupported),
+        .free => {},
     }
+    // A notify function in the freed block must not run again.
+    for (&events) |*e| {
+        if (!e.used or e == wait_key_event) continue;
+        const f = e.notify_fn orelse continue;
+        if (slot.holds(@intFromPtr(f))) e.used = false;
+    }
+    _ = pages.free(slot.block_start, slot.block_end - slot.block_start, .firmware);
+    loaded_images.release(slot);
     return ok;
 }
 
@@ -979,23 +981,42 @@ fn unloadImage(image: uefi.Handle) callconv(.c) usize {
 // A bootloader creates a timer event, arms it, and waits on it together with the
 // console's key event to run a menu countdown. Weir keeps a small event pool.
 // The timer runs off the CLINT, the key event off the UART. Neither uses an
-// interrupt: WaitForEvent polls both until one is ready.
+// interrupt: WaitForEvent polls both until one is ready. The polls of
+// CheckEvent, WaitForEvent and Stall also call the notify function of each
+// due notify signal timer.
 
 const EVT_TIMER: u32 = 0x8000_0000;
+const EVT_NOTIFY_SIGNAL: u32 = 0x0000_0200;
 const EventNotify = *const fn (*anyopaque, ?*anyopaque) callconv(.c) void;
 
 const Event = struct {
     used: bool = false,
     is_timer: bool = false,
     is_wait_key: bool = false,
+    notify_signal: bool = false,
     signaled: bool = false, // set by an explicit SignalEvent
     notify_fn: ?EventNotify = null,
     notify_ctx: ?*anyopaque = null,
-    timer_armed: bool = false,
-    periodic: bool = false,
-    period: u64 = 0, // CLINT ticks between periodic firings
-    deadline: u64 = 0, // CLINT time value the timer fires at
+    timer: timer.Timer = .{},
 };
+
+// True while a timer notify function runs. A notify that polls an event then
+// does not call notify functions again.
+var in_timer_notify = false;
+
+fn pollTimers() void {
+    if (in_timer_notify) return;
+    in_timer_notify = true;
+    defer in_timer_notify = false;
+    const now = clint.time();
+    for (&events) |*e| {
+        if (!e.used or !e.is_timer or !e.notify_signal) continue;
+        const f = e.notify_fn orelse continue;
+        if (!e.timer.take(now)) continue;
+        f(@ptrCast(e), e.notify_ctx);
+        e.timer.catchUp(clint.time());
+    }
+}
 
 const MAX_EVENTS = 16;
 var events: [MAX_EVENTS]Event = undefined;
@@ -1063,12 +1084,15 @@ fn eventOf(handle: ?*anyopaque) ?*Event {
 }
 
 /// Is the event ready (its wait would return it now)? Advances a periodic timer
-/// and disarms a one-shot timer that has just fired.
+/// and disarms a one-shot timer that has just fired. pollTimers takes the due
+/// times of a notify signal timer.
 fn eventReady(e: *Event) bool {
     if (e.signaled) return true;
     if (e.is_wait_key) return keyReady();
-    if (e.is_timer and e.timer_armed and clint.time() >= e.deadline) {
-        if (e.periodic) e.deadline += e.period else e.timer_armed = false;
+    if (e.is_timer and !e.notify_signal) {
+        const now = clint.time();
+        if (!e.timer.take(now)) return false;
+        e.timer.catchUp(now);
         return true;
     }
     return false;
@@ -1084,6 +1108,7 @@ fn createEvent(
     _ = notify_tpl;
     const e = eventAlloc() orelse return @backingInt(Status.out_of_resources);
     e.is_timer = (etype & EVT_TIMER) != 0;
+    e.notify_signal = (etype & EVT_NOTIFY_SIGNAL) != 0;
     e.notify_fn = notify_fn;
     e.notify_ctx = notify_ctx;
     out.* = @ptrCast(e);
@@ -1105,21 +1130,9 @@ fn createEventEx( // zippy:ignore too_many_params UEFI CreateEventEx ABI is fixe
 fn setTimer(event: ?*anyopaque, delay: u32, trigger_time: u64) callconv(.c) usize {
     const e = eventOf(event) orelse return @backingInt(Status.invalid_parameter);
     switch (delay) {
-        0 => { // cancel
-            e.timer_armed = false;
-            e.periodic = false;
-        },
-        1 => { // periodic
-            e.timer_armed = true;
-            e.periodic = true;
-            e.period = timerTicks(trigger_time);
-            e.deadline = clint.time() + e.period;
-        },
-        2 => { // relative
-            e.timer_armed = true;
-            e.periodic = false;
-            e.deadline = clint.time() + timerTicks(trigger_time);
-        },
+        0 => e.timer.cancel(),
+        1 => e.timer.armPeriodic(clint.time(), timerTicks(trigger_time)),
+        2 => e.timer.armRelative(clint.time(), timerTicks(trigger_time)),
         else => return @backingInt(Status.invalid_parameter),
     }
     return ok;
@@ -1129,16 +1142,23 @@ fn waitForEvent(event_len: usize, evs: [*]const ?*anyopaque, index: *usize) call
     if (event_len == 0) return @backingInt(Status.invalid_parameter);
     var i: usize = 0;
     while (i < event_len) : (i += 1) {
-        if (eventOf(evs[i]) == null) {
+        const e = eventOf(evs[i]);
+        // The spec does not let a caller wait on a notify signal event.
+        if (e == null or e.?.notify_signal) {
             index.* = i;
             return @backingInt(Status.invalid_parameter);
         }
     }
     // Poll the events until one is ready. This blocks, as WaitForEvent must.
     while (true) {
+        pollTimers();
         i = 0;
         while (i < event_len) : (i += 1) {
-            const e = eventOf(evs[i]).?;
+            const e = eventOf(evs[i]) orelse {
+                // A notify function closed the event.
+                index.* = i;
+                return @backingInt(Status.invalid_parameter);
+            };
             if (eventReady(e)) {
                 e.signaled = false;
                 index.* = i;
@@ -1150,6 +1170,9 @@ fn waitForEvent(event_len: usize, evs: [*]const ?*anyopaque, index: *usize) call
 
 fn checkEvent(event: ?*anyopaque) callconv(.c) usize {
     const e = eventOf(event) orelse return @backingInt(Status.invalid_parameter);
+    if (e.notify_signal) return @backingInt(Status.invalid_parameter);
+    pollTimers();
+    if (!e.used) return @backingInt(Status.invalid_parameter);
     if (eventReady(e)) {
         e.signaled = false;
         return ok;
@@ -1253,7 +1276,7 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     dtb_addr = dtb;
     boot_hartid = hartid;
     image_handle = handledb.create();
-    for (&loaded_images) |*a| a.used = false;
+    loaded_images.reset();
 
     // Size the memory map to the RAM that the FSBL found, or the SoC tree size,
     // clamped above our page pool so a large kernel + initrd has room.

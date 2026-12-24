@@ -169,9 +169,28 @@ the boot manager, then runs it. The boot manager (`src/boot/manager.zig`) finds
 an ESP, mounts FAT, and honours the `BootOrder` and `Boot####` variables, or the
 removable-media fallback `\EFI\BOOT\BOOTRISCV64.EFI`.
 
+## Images
+
+`LoadImage` loads a PE image from a buffer, or from the file that a device path
+names on a volume. Weir holds up to four loaded images at a time. `StartImage`
+calls the entry of the image and returns its status.
+
+A running image can call `StartImage` for a different image. The running images
+then make a chain, for example the Weir Shell and an app that it starts. Only
+the last image in the chain can call `Exit`. `Exit` returns from the
+`StartImage` call that started that image, with the status and the exit data.
+Weir keeps exit data only with an error status. The data is pool memory, and
+the caller of `StartImage` frees it. An `Exit` from the first image that Weir
+starts does the same as a return from its entry.
+
+`UnloadImage` frees an image that does not run, and closes its events. A started
+boot or runtime driver stays in memory, and `UnloadImage` gives
+`EFI_UNSUPPORTED` for it. A handle that is not a loaded image gives
+`EFI_INVALID_PARAMETER` for `StartImage`, `Exit` and `UnloadImage`.
+
 ## Not yet implemented
 
-These are on the way to a full implementation, not out of scope. Weir does not
-yet provide a Graphics Output Protocol, an RNG protocol, event or timer services,
-`LoadImage` and `StartImage`, Secure Boot, or a network stack. Their table
-entries return `EFI_UNSUPPORTED` until Weir fills them in.
+Weir does not yet provide an RNG protocol, Secure Boot,
+`RegisterProtocolNotify`, `UninstallProtocolInterface`, or a network protocol
+for apps. The RCP network stack is for RCP only. A boot service that is not
+there returns `EFI_UNSUPPORTED`.

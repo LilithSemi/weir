@@ -45,6 +45,13 @@ pub fn create() ?*Handle {
     return null;
 }
 
+/// Free a handle that `create` gave out, with all its protocols.
+pub fn destroy(h: *Handle) void {
+    std.debug.assert(isValid(h));
+    h.used = false;
+    h.count = 0;
+}
+
 fn guidBytes(g: *const uefi.Guid) *const [16]u8 {
     return @ptrCast(g);
 }
