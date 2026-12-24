@@ -113,3 +113,8 @@ zig build qemu-test -Ddtb=riscv-virt.dtb
 ```
 
 Without the tree, these scripts do not run.
+
+The variable scripts, such as `vartest.script`, run on a test firmware with
+the Weir Shell and the test app `vartest`. Each run gets a new 32 MiB flash
+file of 0xff bytes for the variable store, and the GPT test disk read only.
+They need the QEMU `virt` tree, mtools and sfdisk.

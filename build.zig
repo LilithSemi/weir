@@ -74,6 +74,15 @@ fn testFirmware(
     return exe.addObjCopy(.{ .format = .binary });
 }
 
+/// A 32 MiB file of 0xff bytes for the second pflash unit of QEMU virt, where
+/// the variable store is. It runs again on each test run, so each run starts
+/// with an empty store.
+fn blankFlash(b: *std.Build, name: []const u8) std.Build.LazyPath {
+    const make = b.addSystemCommand(&.{ "sh", "-c", "head -c 33554432 /dev/zero | tr '\\000' '\\377' > \"$0\"" });
+    make.has_side_effects = true;
+    return make.addOutputFileArg(b.fmt("{s}.flash", .{name}));
+}
+
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
@@ -570,10 +579,11 @@ pub fn build(b: *std.Build) void {
 
     // apps.script and zurl.script: the Weir Shell, argtest and a startup.nsh.
     // ZURL_EFI names a zurl.efi to add. Without it zurl.script does not run.
+    const test_shell_efi = app_build.efi(b, "shell", b.path("apps/shell/main.zig"));
     const apps_pack = b.addRunArtifact(appfs_pack);
     const apps_apps = apps_pack.addOutputFileArg("weir-apps-test.img");
     apps_pack.addArg("EFI\\apps\\shell.efi");
-    apps_pack.addFileArg(app_build.efi(b, "shell", b.path("apps/shell/main.zig")));
+    apps_pack.addFileArg(test_shell_efi);
     apps_pack.addArg("EFI\\apps\\argtest.efi");
     apps_pack.addFileArg(argtest_efi);
     apps_pack.addArg("startup.nsh");
@@ -610,6 +620,18 @@ pub fn build(b: *std.Build) void {
         .{ .name = "gpt.script", .image = gpt_img },
     };
 
+    // The variable scripts: a test firmware with the Weir Shell and vartest, a
+    // blank flash for the store, and the GPT disk. The disk is read only, so
+    // the scripts can share it.
+    const vars_pack = b.addRunArtifact(appfs_pack);
+    const vars_apps = vars_pack.addOutputFileArg("weir-vars-test.img");
+    vars_pack.addArg("EFI\\apps\\shell.efi");
+    vars_pack.addFileArg(test_shell_efi);
+    vars_pack.addArg("EFI\\apps\\vartest.efi");
+    vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
+    const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
+    const var_scripts = [_][]const u8{"vartest.script"};
+
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
             std.debug.panic("cannot open test/qemu: {t}", .{err});
@@ -626,7 +648,15 @@ pub fn build(b: *std.Build) void {
             }
         }.lessThan);
         for (names.items) |name| {
-            const firmware = if (std.mem.eql(u8, name, "return.script"))
+            const uses_vars = for (var_scripts) |s| {
+                if (std.mem.eql(u8, name, s)) break true;
+            } else false;
+            if (uses_vars and !(disk_tools and dtb_path != null)) {
+                continue;
+            }
+            const firmware = if (uses_vars)
+                vars_bin
+            else if (std.mem.eql(u8, name, "return.script"))
                 return_bin
             else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script"))
                 apps_bin
@@ -647,19 +677,27 @@ pub fn build(b: *std.Build) void {
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
                 continue;
             }
             const run_script = b.addRunArtifact(qemu_console);
+            run_script.has_side_effects = true;
             run_script.addArg("qemu-system-riscv64");
             run_script.addFileArg(firmware.getOutput());
             run_script.addFileArg(b.path(b.fmt("test/qemu/{s}", .{name})));
             if (disk) |img| {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
+            }
+            if (uses_vars) {
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("if=pflash,unit=1,format=raw,file=", blankFlash(b, name));
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=disk,readonly=on,file=", gpt_img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
             qemu_test_step.dependOn(&run_script.step);

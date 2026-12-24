@@ -1,0 +1,18 @@
+# vartest sets and reads EFI variables from the Weir Shell. A non-volatile
+# variable stays in the flash store over a reset.
+timeout 60
+expect [var] cfi flash store @ 22000000
+expect fs0:\>
+send vartest set WeirTest 7 0102
+expect fs0:\>
+send vartest get WeirTest
+expect WeirTest attributes 0x7 data 0102
+send reset -c
+expect [var] cfi flash store @ 22000000
+expect fs0:\>
+send vartest get WeirTest
+expect WeirTest attributes 0x7 data 0102
+send vartest del WeirTest
+expect fs0:\>
+send vartest get WeirTest
+expect WeirTest not_found
