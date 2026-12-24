@@ -11,6 +11,7 @@ pub const any: Ip4 = @splat(0);
 
 pub const Protocol = enum(u8) {
     icmp = 1,
+    udp = 17,
 };
 
 pub const Packet = struct {
@@ -75,11 +76,19 @@ pub fn toInt(ip: Ip4) u32 {
     return std.mem.readInt(u32, &ip, .big);
 }
 
+/// False for a prefix above 32, which is not a subnet.
 pub fn sameSubnet(a: Ip4, b: Ip4, prefix: u6) bool {
-    std.debug.assert(prefix <= 32);
+    if (prefix > 32) return false;
     if (prefix == 0) return true;
     const mask = @as(u32, std.math.maxInt(u32)) << @intCast(32 - @as(u32, prefix));
     return toInt(a) & mask == toInt(b) & mask;
+}
+
+/// Null when the ones in the mask are not contiguous from the top bit.
+pub fn prefixFromMask(mask: Ip4) ?u6 {
+    const inverse = ~toInt(mask);
+    if (inverse & (inverse +% 1) != 0) return null;
+    return @intCast(@popCount(toInt(mask)));
 }
 
 const testing = std.testing;
@@ -119,4 +128,18 @@ test "subnet match with a 24 bit prefix" {
     try testing.expect(!sameSubnet(.{ 192, 168, 1, 9 }, .{ 192, 168, 2, 9 }, 24));
     try testing.expect(sameSubnet(.{ 1, 2, 3, 4 }, .{ 5, 6, 7, 8 }, 0));
     try testing.expect(!sameSubnet(.{ 1, 2, 3, 4 }, .{ 1, 2, 3, 5 }, 32));
+}
+
+test "a prefix above 32 matches no subnet" {
+    try testing.expect(!sameSubnet(.{ 1, 2, 3, 4 }, .{ 1, 2, 3, 4 }, 33));
+    try testing.expect(!sameSubnet(.{ 1, 2, 3, 4 }, .{ 1, 2, 3, 4 }, 63));
+}
+
+test "a mask gives its prefix only when its ones are contiguous" {
+    try testing.expectEqual(@as(?u6, 24), prefixFromMask(.{ 255, 255, 255, 0 }));
+    try testing.expectEqual(@as(?u6, 32), prefixFromMask(broadcast));
+    try testing.expectEqual(@as(?u6, 0), prefixFromMask(any));
+    try testing.expectEqual(@as(?u6, 23), prefixFromMask(.{ 255, 255, 254, 0 }));
+    try testing.expectEqual(null, prefixFromMask(.{ 255, 0, 255, 0 }));
+    try testing.expectEqual(null, prefixFromMask(.{ 0, 0, 0, 255 }));
 }

@@ -7,6 +7,8 @@ pub const eth = @import("eth.zig");
 pub const arp = @import("arp.zig");
 pub const ipv4 = @import("ipv4.zig");
 pub const icmp = @import("icmp.zig");
+pub const udp = @import("udp.zig");
+pub const dhcp = @import("dhcp.zig");
 
 pub const Ip4 = ipv4.Ip4;
 pub const Mac = eth.Mac;
@@ -24,6 +26,7 @@ pub const Drops = struct {
     arp: u32 = 0,
     ip: u32 = 0,
     icmp: u32 = 0,
+    udp: u32 = 0,
     tx: u32 = 0,
 };
 
@@ -37,6 +40,10 @@ pub fn Stack(comptime Link: type) type {
         link: Link,
         mac: Mac,
         cfg: ?Config,
+        /// Before `cfg` is set, IPv4 to this address also comes in, for a DHCP
+        /// server that sends its replies to the offered address.
+        offered: ?Ip4,
+        udp_rx: ?udp.Handler,
         now_ms: *const fn () u64,
         arp: arp.Cache,
         drops: Drops,
@@ -48,12 +55,18 @@ pub fn Stack(comptime Link: type) type {
                 .link = link,
                 .mac = mac,
                 .cfg = null,
+                .offered = null,
+                .udp_rx = null,
                 .now_ms = now_ms,
                 .arp = .{},
                 .drops = .{},
                 .ip_id = 0,
                 .tx = undefined,
             };
+        }
+
+        pub fn sourceIp(self: *const Self) Ip4 {
+            return if (self.cfg) |cfg| cfg.ip else ipv4.any;
         }
 
         pub fn poll(self: *Self) void {
@@ -75,10 +88,8 @@ pub fn Stack(comptime Link: type) type {
                 return false;
             }
             const dst_mac = self.nextHopMac(dst) orelse return false;
-            const src = if (self.cfg) |cfg| cfg.ip else ipv4.any;
-
             eth.writeHeader(self.tx[0..eth.header_len], dst_mac, self.mac, .ipv4);
-            ipv4.writeHeader(self.tx[eth.header_len..][0..ipv4.header_len], src, dst, proto, @intCast(len), self.ip_id);
+            ipv4.writeHeader(self.tx[eth.header_len..][0..ipv4.header_len], self.sourceIp(), dst, proto, @intCast(len), self.ip_id);
             self.ip_id +%= 1;
             var at: usize = eth.header_len + ipv4.header_len;
             for (parts) |part| {
@@ -158,9 +169,7 @@ pub fn Stack(comptime Link: type) type {
                 self.drops.ip +%= 1;
                 return;
             };
-            // Before an address is set, only broadcast comes in, for DHCP.
-            const ours = if (self.cfg) |cfg| cfg.ip else ipv4.broadcast;
-            if (!std.mem.eql(u8, &packet.dst, &ours)) {
+            if (!self.accepts(packet.dst)) {
                 self.drops.ip +%= 1;
                 return;
             }
@@ -171,7 +180,32 @@ pub fn Stack(comptime Link: type) type {
             }
             switch (packet.protocol) {
                 .icmp => self.handleIcmp(packet),
+                .udp => self.handleUdp(packet),
             }
+        }
+
+        /// Before an address is set, only broadcast and the offered address come in, for DHCP.
+        fn accepts(self: *const Self, dst: Ip4) bool {
+            if (self.cfg) |cfg| return std.mem.eql(u8, &dst, &cfg.ip);
+            if (std.mem.eql(u8, &dst, &ipv4.broadcast)) return true;
+            const offered = self.offered orelse return false;
+            return std.mem.eql(u8, &dst, &offered);
+        }
+
+        fn handleUdp(self: *Self, packet: ipv4.Packet) void {
+            const datagram = udp.parse(packet.src, packet.dst, packet.payload) orelse {
+                self.drops.udp +%= 1;
+                return;
+            };
+            const handler = self.udp_rx orelse {
+                self.drops.udp +%= 1;
+                return;
+            };
+            if (handler.port != datagram.dport) {
+                self.drops.udp +%= 1;
+                return;
+            }
+            handler.rx(handler.ctx, packet.src, datagram.sport, datagram.data);
         }
 
         fn handleIcmp(self: *Self, packet: ipv4.Packet) void {
@@ -196,6 +230,8 @@ test {
     _ = arp;
     _ = ipv4;
     _ = icmp;
+    _ = udp;
+    _ = dhcp;
     _ = @import("fake_link.zig");
 }
 
@@ -394,4 +430,95 @@ test "before an address is set, ARP is dropped and only broadcast IPv4 comes in"
     const frame = eth.parse(link.take().?).?;
     try testing.expectEqual(eth.broadcast, frame.dst);
     try testing.expectEqualSlices(u8, &ipv4.any, frame.payload[12..16]);
+}
+
+test "an IPv4 frame from our subnet teaches the sender MAC" {
+    var link: FakeLink = .{};
+    var stack: TestStack = undefined;
+    testStack(&stack, &link);
+    var buf: [eth.max_frame]u8 = undefined;
+    try testing.expect(link.deliver(pingFrame(&buf, our_mac, 8)));
+    stack.poll();
+    try testing.expectEqual(peer_mac, stack.arp.lookup(peer_ip).?);
+}
+
+test "an IPv4 frame from off the subnet does not teach the sender MAC" {
+    var link: FakeLink = .{};
+    var stack: TestStack = undefined;
+    testStack(&stack, &link);
+    const remote: Ip4 = .{ 192, 0, 2, 9 };
+    var buf: [eth.max_frame]u8 = undefined;
+    const frame = pingFrame(&buf, our_mac, 8);
+    const header = frame[eth.header_len..][0..ipv4.header_len];
+    header[12..16].* = remote;
+    header[10..12].* = .{ 0, 0 };
+    std.mem.writeInt(u16, header[10..12], checksum(&.{header}, 0), .big);
+    try testing.expect(link.deliver(frame));
+    stack.poll();
+    try testing.expectEqual(null, stack.arp.lookup(remote));
+    // The reply goes to the gateway, so the stack asks for its MAC.
+    const request = eth.parse(link.take().?).?;
+    try testing.expectEqual(eth.EtherType.arp, request.type);
+    try testing.expectEqual(gw_ip, arp.parse(request.payload).?.tpa);
+}
+
+const UdpSink = struct {
+    count: usize = 0,
+    src: Ip4 = ipv4.any,
+    sport: u16 = 0,
+    data: [16]u8 = undefined,
+    len: usize = 0,
+
+    fn rx(ctx: *anyopaque, src: Ip4, sport: u16, data: []const u8) void {
+        const self: *UdpSink = @ptrCast(@alignCast(ctx));
+        self.count += 1;
+        self.src = src;
+        self.sport = sport;
+        self.len = @min(data.len, self.data.len);
+        @memcpy(self.data[0..self.len], data[0..self.len]);
+    }
+};
+
+fn udpFrame(buf: []u8, dport: u16, data: []const u8) []u8 {
+    const udp_len = udp.header_len + data.len;
+    const segment = buf[eth.header_len + ipv4.header_len ..][0..udp_len];
+    @memcpy(segment[udp.header_len..], data);
+    udp.writeHeader(segment[0..udp.header_len], peer_ip, our_ip, 5000, dport, data);
+    eth.writeHeader(buf[0..eth.header_len], our_mac, peer_mac, .ipv4);
+    ipv4.writeHeader(buf[eth.header_len..][0..ipv4.header_len], peer_ip, our_ip, udp.protocol, @intCast(udp_len), 1);
+    return buf[0 .. eth.header_len + ipv4.header_len + udp_len];
+}
+
+test "a datagram to the handler port reaches the handler and other ports are dropped" {
+    var link: FakeLink = .{};
+    var stack: TestStack = undefined;
+    testStack(&stack, &link);
+    var sink: UdpSink = .{};
+    stack.udp_rx = .{ .port = 7000, .ctx = &sink, .rx = UdpSink.rx };
+    var buf: [eth.max_frame]u8 = undefined;
+    try testing.expect(link.deliver(udpFrame(&buf, 7000, "ping")));
+    try testing.expect(link.deliver(udpFrame(&buf, 7001, "lost")));
+    stack.poll();
+    try testing.expectEqual(@as(usize, 1), sink.count);
+    try testing.expectEqual(peer_ip, sink.src);
+    try testing.expectEqual(@as(u16, 5000), sink.sport);
+    try testing.expectEqualStrings("ping", sink.data[0..sink.len]);
+    try testing.expectEqual(@as(u32, 1), stack.drops.udp);
+}
+
+test "sendUdp sends a datagram with a good checksum" {
+    var link: FakeLink = .{};
+    var stack: TestStack = undefined;
+    testStack(&stack, &link);
+    stack.arp.learn(peer_ip, peer_mac);
+    try testing.expect(udp.sendUdp(&stack, peer_ip, 7000, 5000, "abc"));
+    const frame = eth.parse(link.take().?).?;
+    try testing.expectEqual(peer_mac, frame.dst);
+    const packet = try ipv4.parse(frame.payload);
+    try testing.expectEqual(ipv4.Protocol.udp, packet.protocol);
+    try testing.expect(std.mem.readInt(u16, packet.payload[6..8], .big) != 0);
+    const datagram = udp.parse(packet.src, packet.dst, packet.payload).?;
+    try testing.expectEqual(@as(u16, 7000), datagram.sport);
+    try testing.expectEqual(@as(u16, 5000), datagram.dport);
+    try testing.expectEqualStrings("abc", datagram.data);
 }
