@@ -51,18 +51,19 @@ it with `-Dboard-info`:
 zig build -Ddtb=board.dtb -Dboard-info=board.board.zon
 ```
 
-Every field is optional. Without the file, Weir uses its defaults and the
-`model` of the device tree root.
+Every field is optional. Without the file, or without `soc` and `board.name`,
+the type 1 product is the `model` of the device tree root.
 
 | Field | SMBIOS use |
 | --- | --- |
 | `vendor` | Manufacturer in types 1, 2, 3 and 17. Types 0 and 4 always name Lilith Semiconductor, the maker of the firmware and the core. |
-| `product` | Product name in type 1, and in type 2 when `board` is not set. |
+| `product` | Product name in type 1, and in type 2 when `board` is not set. Without it, the product is `<soc.family> <soc.variant> (<board.name>)`, for example `Estuary V1 (KC705)`. fwupd puts the product in the instance ID of the flash partition, so keep it the same for a board. |
 | `family`, `version`, `sku` | Type 1. |
 | `chassis_type` | Type 3, for example `.desktop` or `.embedded_pc`. |
+| `soc` | `family` and `variant` of the SoC, for the type 1 product. |
 | `cpu` | Type 4: `model`, `isa`, `harts`, `clock_hz`. An empty `model` uses the `model` of the device tree CPU node. |
 | `memory` | One type 17 for each entry: `type`, `form_factor`, `width_bits`, and `size_bytes` or `max_size_bytes`. |
-| `board` | `preset` is the type 2 product. `fpga_part` goes in a type 11 OEM string. |
+| `board` | `preset` is the type 2 product. `name` goes in the type 1 product. `fpga_part` goes in a type 11 OEM string. |
 
 A soldered memory gives `size_bytes`. A socketed memory gives `max_size_bytes`,
 and Weir reports the RAM size it finds at boot as the module size. Only one

@@ -108,10 +108,21 @@ fn deviceSizeMb(bytes: u64) u16 {
     return @intCast(@min(bytes / (1024 * 1024), structs.MemoryDevice.size_mb_max));
 }
 
+/// The type 1 product. fwupd puts it in the instance ID of the firmware
+/// partition, so it must not change between builds for a board.
+pub fn productName(comptime info: BoardInfo, comptime soc_model: []const u8) []const u8 {
+    if (info.product) |p| return p;
+    const soc = info.soc orelse return soc_model;
+    const board = info.board orelse return soc_model;
+    if (board.name.len == 0) return soc_model;
+    const soc_name = if (soc.variant.len > 0) soc.family ++ " " ++ soc.variant else soc.family;
+    return soc_name ++ " (" ++ board.name ++ ")";
+}
+
 pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
     @setEvalBranchQuota(200_000);
     var a: Assembler = .{};
-    const product = info.product orelse fw.soc_model;
+    const product = productName(info, fw.soc_model);
     var system_off: usize = 0;
     var system_serial: usize = 0;
 
@@ -447,13 +458,13 @@ test "RAM of 2 TiB or more goes in the extended capacity field" {
 }
 
 test "a Harbor board file fills the processor, memory and board structures" {
-    const info: BoardInfo = @import("testdata/kc705.board.zon");
+    const info: BoardInfo = @import("kc705_board");
     const a = comptime assemble(info, test_fw);
     var table = a.bytes[0..a.bytes.len].*;
     // A 512 MiB module sits in a socket that takes 1 GiB.
     patchRam(a, &table, gib / 2);
 
-    try std.testing.expectEqualStrings("River KC705", find(&table, 1, 0).?.string(2));
+    try std.testing.expectEqualStrings("Estuary V1 (KC705)", find(&table, 1, 0).?.string(2));
     try std.testing.expectEqualStrings("river", find(&table, 1, 0).?.string(6));
     try std.testing.expectEqualStrings("kc705", find(&table, 2, 0).?.string(2));
 
@@ -485,7 +496,7 @@ test "a Harbor board file fills the processor, memory and board structures" {
 }
 
 test "a kernel command line extra adds the systemd OEM strings after the fpga string" {
-    const info: BoardInfo = @import("testdata/kc705.board.zon");
+    const info: BoardInfo = @import("kc705_board");
     const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .kernel_cmdline_extra = "mtdparts=spi0.0:11M(fpga-bitstream)" };
     const a = comptime assemble(info, fw);
     const oem = find(a.bytes, 11, 0).?;
@@ -601,4 +612,81 @@ test "the BIOS version is the plain major.minor.patch of the build" {
     try std.testing.expectEqualStrings("1.12.3", bios.string(2));
     try std.testing.expectEqual(@as(u8, 1), bios.formatted[0x14]); // major release
     try std.testing.expectEqual(@as(u8, 12), bios.formatted[0x15]); // minor release
+}
+
+/// The instance ID that the fwupd MTD plugin makes for the river-firmware
+/// partition, from the type 1 manufacturer and product.
+fn mtdInstanceId(comptime vendor: []const u8, comptime product: []const u8) []const u8 {
+    return "MTD\\VENDOR_" ++ fwupdSafe(vendor) ++ "&PRODUCT_" ++ fwupdSafe(product) ++ "&NAME_river-firmware";
+}
+
+/// The rule of fu_device_strsafe_instance_id in fwupd: each run of space,
+/// `_&/\-(),` and control characters becomes one `-`. Then one leading and
+/// one trailing `-` go, and then the whitespace at the two ends.
+fn fwupdSafe(comptime s: []const u8) []const u8 {
+    @setEvalBranchQuota(10_000);
+    var out: []const u8 = "";
+    var content = false;
+    for (s) |c| {
+        if (std.mem.indexOfScalar(u8, " _&/\\-(),", c) != null or !std.ascii.isPrint(c)) {
+            if (content) out = out ++ "-";
+            content = false;
+        } else {
+            out = out ++ &[1]u8{c};
+            content = true;
+        }
+    }
+    if (out.len > 0 and out[0] == '-') out = out[1..];
+    if (out.len > 0 and out[out.len - 1] == '-') out = out[0 .. out.len - 1];
+    return std.mem.trim(u8, out, &std.ascii.whitespace);
+}
+
+test "fwupd makes one dash of each run of the characters it does not keep" {
+    try std.testing.expectEqualStrings("Estuary-V1-KC705", comptime fwupdSafe("Estuary V1 (KC705)"));
+    try std.testing.expectEqualStrings("Acme-Rev-2-Board", comptime fwupdSafe("Acme (Rev 2), Board"));
+    try std.testing.expectEqualStrings("river-firmware", comptime fwupdSafe("river-firmware"));
+    try std.testing.expectEqualStrings("Lilith-Semiconductor", comptime fwupdSafe(" Lilith  Semiconductor_"));
+    try std.testing.expectEqualStrings("a-b", comptime fwupdSafe("(a) -- (b)"));
+}
+
+test "the product name comes from the SoC and the board name" {
+    const info: BoardInfo = .{
+        .soc = .{ .family = "Estuary", .variant = "V1" },
+        .board = .{ .preset = "kc705", .name = "KC705" },
+    };
+    try std.testing.expectEqualStrings("Estuary V1 (KC705)", comptime productName(info, "River"));
+    const a = comptime assemble(info, test_fw);
+    try std.testing.expectEqualStrings("Estuary V1 (KC705)", find(a.bytes, 1, 0).?.string(2));
+}
+
+test "the product name falls back to the override and then the device tree model" {
+    const soc_board: BoardInfo = .{
+        .product = "Custom Board",
+        .soc = .{ .family = "Estuary", .variant = "V1" },
+        .board = .{ .preset = "kc705", .name = "KC705" },
+    };
+    try std.testing.expectEqualStrings("Custom Board", comptime productName(soc_board, "River"));
+    try std.testing.expectEqualStrings("River Virt", comptime productName(.{}, "River Virt"));
+    const no_name: BoardInfo = .{ .soc = .{ .family = "Estuary" }, .board = .{ .preset = "kc705" } };
+    try std.testing.expectEqualStrings("River Virt", comptime productName(no_name, "River Virt"));
+    const no_variant: BoardInfo = .{ .soc = .{ .family = "Estuary" }, .board = .{ .preset = "kc705", .name = "KC705" } };
+    try std.testing.expectEqualStrings("Estuary (KC705)", comptime productName(no_variant, "River Virt"));
+}
+
+const BoardFile = struct { info: BoardInfo, instance_id: []const u8 };
+
+/// Each board file in test/boards. A change to these IDs breaks the match of
+/// the fwupd quirk file on the boards in the field.
+const board_files = [_]BoardFile{
+    .{
+        .info = @import("kc705_board"),
+        .instance_id = "MTD\\VENDOR_Lilith-Semiconductor&PRODUCT_Estuary-V1-KC705&NAME_river-firmware",
+    },
+};
+
+test "the fwupd instance ID of each board file stays the same" {
+    inline for (board_files) |f| {
+        const id = comptime mtdInstanceId(f.info.vendor, productName(f.info, "River"));
+        try std.testing.expectEqualStrings(f.instance_id, id);
+    }
 }

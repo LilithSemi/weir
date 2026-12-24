@@ -410,6 +410,10 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             }),
         });
+        // The board file is outside src, so table.zig gets it as a named import.
+        if (std.mem.eql(u8, path, "src/smbios/table.zig")) {
+            t.root_module.addAnonymousImport("kc705_board", .{ .root_source_file = b.path("test/boards/kc705.board.zon") });
+        }
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 
