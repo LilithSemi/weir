@@ -630,7 +630,7 @@ pub fn build(b: *std.Build) void {
     vars_pack.addArg("EFI\\apps\\vartest.efi");
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
-    const var_scripts = [_][]const u8{"vartest.script"};
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script" };
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|

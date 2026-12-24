@@ -50,6 +50,9 @@ The firmware builds the UEFI environment: the System Table, the Boot and Runtime
 Services, and the configuration table with the ACPI, SMBIOS, and device-tree
 pointers. See [uefi.md](uefi.md).
 
+If `OsIndications` asks for firmware setup, the setup entry starts first. See
+[uefi.md](uefi.md#firmware-setup).
+
 If an ESC byte (0x1b) waits on the console at this point, the Weir Shell starts
 first. Weir does not wait for a key. It reads one byte and drops it, also when
 it is ESC, so the shell does not get it as its first key. Weir drops any other

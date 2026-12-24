@@ -16,6 +16,7 @@ const conduit = @import("conduit");
 const var_store = @import("var/store.zig");
 const time = @import("time.zig");
 const manager = @import("boot/manager.zig");
+const boot_vars = @import("boot/vars.zig");
 const privilege = @import("arch/riscv/mode.zig");
 const uefi = @import("uefi/uefi.zig");
 const initrd = @import("uefi/initrd.zig");
@@ -540,11 +541,21 @@ fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
     if (config.initrd) |img| initrd.install(img);
 }
 
+/// The Weir Shell ran in this boot, so it does not come again as the last entry.
+var shell_ran = false;
+
 /// Run the Weir Shell from the apps volume with key input on.
 fn runShell(hartid: usize, dtb: usize) void {
     const loaded = manager.loadShell() orelse return;
+    shell_ran = true;
     uefi.setKeyInput(true);
     runFirst(loaded, hartid, dtb);
+}
+
+/// Run the setup entry. Until a setup app exists, it is the Weir Shell.
+fn runSetup(hartid: usize, dtb: usize) void {
+    console.out.writeAll("[boot] firmware setup was asked, but there is no setup app\n") catch {};
+    runShell(hartid, dtb);
 }
 
 // Cap on a raw disk image read into high RAM. A bare boot PE is small; this
@@ -737,9 +748,17 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     // earlier stage could have left it.
     const dtb_stable = if (dtb_copy_len == 0) dtb_eff else stableDtb(dtb_eff);
 
+    boot_vars.publishOsIndicationsSupported();
+    // A request from the OS for firmware setup goes before the other entries.
+    const setup = boot_vars.takeFirmwareSetup();
+    if (setup) {
+        console.out.writeAll("[boot] OsIndications asks for firmware setup\n") catch {};
+        runSetup(hartid, dtb_stable);
+    }
+
     // An RCP request for the shell, or ESC that waits now, asks for the shell
     // before the other entries. Weir drops any other byte.
-    const shell_first = config.apps_image != null and (rcp_shell or uefi.escWaiting());
+    const shell_first = config.apps_image != null and !setup and (rcp_shell or uefi.escWaiting());
     if (shell_first) {
         console.out.writeAll(if (rcp_shell)
             "[boot] RCP asked for the Weir Shell, it goes first\n"
@@ -800,6 +819,6 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
         }
     }
 
-    if (!shell_first) runShell(hartid, dtb_stable);
+    if (!shell_ran) runShell(hartid, dtb_stable);
     noBoot();
 }

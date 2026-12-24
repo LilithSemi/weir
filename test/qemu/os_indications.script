@@ -1,0 +1,22 @@
+# OsIndications bit 0 starts the setup entry, the Weir Shell for now. Weir
+# clears the bit first and keeps the other bits. This firmware has a store, so
+# Weir publishes OsIndicationsSupported with bit 0.
+timeout 120
+expect fs0:\>
+send vartest get OsIndicationsSupported
+expect OsIndicationsSupported attributes 0x6 data 0100000000000000
+send vartest set OsIndications 7 0300000000000000
+expect fs0:\>
+send reset -c
+expect [boot] OsIndications asks for firmware setup
+expect [boot] firmware setup was asked, but there is no setup app
+expect fs0:\>
+send vartest get OsIndications
+expect OsIndications attributes 0x7 data 0200000000000000
+send vartest set OsIndications 7 0100000000000000
+expect fs0:\>
+send reset -c
+expect [boot] OsIndications asks for firmware setup
+expect fs0:\>
+send vartest get OsIndications
+expect OsIndications not_found

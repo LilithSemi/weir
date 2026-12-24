@@ -148,6 +148,20 @@ boot, locks the partitions, and prints `[flash] locked partitions:` with their
 labels. The lock holds until reset, for Weir and for Linux.
 A new value of `FlashLock` takes effect at the next boot.
 
+### Firmware setup
+
+On a board with a variable store, Weir sets `OsIndicationsSupported` at each
+boot, before it starts the first image. The variable is in RAM only, with boot
+service and runtime access (attributes `0x6`). Its value has bit 0,
+`EFI_OS_INDICATIONS_BOOT_TO_FW_UI`. A board with no store does not set it,
+because it cannot keep `OsIndications` over a reboot.
+
+The OS sets bit 0 of `OsIndications` to ask for firmware setup, for example
+with `systemctl reboot --firmware-setup`. At the next boot Weir clears the bit
+first. It writes the other bits back with the same attributes, or deletes the
+variable when no bit is left. Then it starts the setup entry before the other
+entries. Until a setup app exists, the setup entry is the Weir Shell.
+
 ## Protocols
 
 - `EFI_LOADED_IMAGE_PROTOCOL` and `EFI_DEVICE_PATH_PROTOCOL`.
