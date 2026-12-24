@@ -150,12 +150,24 @@ pub fn boot(hartid: usize, dtb: usize) void {
     if (rcp_dev) |d| d.setStage(.past_fsbl);
     bringUpStorage();
     if (rcp_dev) |d| if (d.modeRequested()) {
-        if (config.rcp) rcp.run(d);
-        console.out.writeAll("[rcp] the host asked for rcp, but this build has no rcp server\n") catch {};
+        if (config.rcp) {
+            switch (rcp.run(d)) {
+                .shell => {
+                    rcp_shell = true;
+                    if (config.apps_image == null) console.out.writeAll("[rcp] this build has no Weir Shell, the boot goes on\n") catch {};
+                },
+            }
+        } else {
+            console.out.writeAll("[rcp] the host asked for rcp, but this build has no rcp server\n") catch {};
+        }
     };
 
     console.out.writeAll("[weir] M-mode bring-up complete, dropping to S-mode\n") catch {};
 }
+
+/// The host asked RCP for the Weir Shell. The shell then goes first, with no
+/// reset.
+var rcp_shell = false;
 
 /// The `river,ctrl-proto` device, when the tree has one and it answers.
 fn rcpDevice() ?ctrl_proto.Device {
@@ -723,11 +735,14 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     // earlier stage could have left it.
     const dtb_stable = if (dtb_copy_len == 0) dtb_eff else stableDtb(dtb_eff);
 
-    // ESC that waits now asks for the shell before the other entries. Weir
-    // drops any other byte.
-    const shell_first = config.apps_image != null and uefi.escWaiting();
+    // An RCP request for the shell, or ESC that waits now, asks for the shell
+    // before the other entries. Weir drops any other byte.
+    const shell_first = config.apps_image != null and (rcp_shell or uefi.escWaiting());
     if (shell_first) {
-        console.out.writeAll("[boot] ESC is waiting, the Weir Shell goes first\n") catch {};
+        console.out.writeAll(if (rcp_shell)
+            "[boot] RCP asked for the Weir Shell, it goes first\n"
+        else
+            "[boot] ESC is waiting, the Weir Shell goes first\n") catch {};
         runShell(hartid, dtb_stable);
     }
 

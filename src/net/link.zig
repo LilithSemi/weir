@@ -46,3 +46,9 @@ pub fn bind(mac: eth.Mac) error{ NoDevice, BadId, NoPhy }!*harbor_eth.HarborEth 
 pub fn waitLink(timeout_ms: u64) bool {
     return device.link(timeout_ms * std.time.us_per_ms) != null;
 }
+
+/// Stops the DMA and resets the MAC after `bind`. Gives false when the MAC
+/// does not stop in time.
+pub fn stop() bool {
+    return device.stop();
+}

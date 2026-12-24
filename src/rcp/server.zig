@@ -475,6 +475,13 @@ test "REBOOT replies, then asks the caller for the reset" {
     try testing.expectEqual(@as(u16, 9), reply.?.seq);
 }
 
+test "REBOOT mode 2 asks the caller for the shell" {
+    setUp();
+    test_fake.rx = request(.reboot, 4, "\x02");
+    test_fake.rx_at = 0;
+    try testing.expectEqual(Action{ .reboot = .{ .mode = .shell } }, test_server.poll());
+}
+
 const test_token: [proto.token_len]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
 
 fn setUpTcp() void {

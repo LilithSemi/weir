@@ -61,7 +61,11 @@ var served: []const conduit.device.Block = &.{};
 /// A frame that stops for this long is dropped.
 const frame_timeout_ticks: u64 = soc.timebase_hz;
 
-pub fn run(dev: ctrl_proto.Device) noreturn {
+/// What the board does after RCP when the host asks for no reset.
+pub const Exit = enum { shell };
+
+/// Serves requests until a REBOOT. Only the shell mode returns.
+pub fn run(dev: ctrl_proto.Device) Exit {
     jtag = dev;
     const devices = storage.devices();
     for (devices, 0..) |d, i| blocks[i] = d.dev;
@@ -74,7 +78,7 @@ pub fn run(dev: ctrl_proto.Device) noreturn {
     while (true) {
         switch (srv.poll()) {
             .none => {},
-            .reboot => |r| reboot(r.mode, .jtag),
+            .reboot => |r| if (leave(r.mode, .jtag)) |exit| return exit,
             .net_up => |n| srv.replyNetUp(n.seq, if (net_on) Net.up(n.req) else .{ .err = .no_link }),
             // Only a server with a token drops a client.
             .drop_client => unreachable,
@@ -88,7 +92,7 @@ pub fn run(dev: ctrl_proto.Device) noreturn {
             srv.dropPartial();
             last_len = 0;
         }
-        if (net_on) if (Net.serve()) |mode| reboot(mode, .tcp);
+        if (net_on) if (Net.serve()) |mode| if (leave(mode, .tcp)) |exit| return exit;
     }
 }
 
@@ -182,6 +186,24 @@ const Net = struct {
         return .{ .ok = reply };
     }
 
+    /// Drops the TCP client and stops the MAC. The DMA then does not write
+    /// into its buffers when UEFI gives that memory to an app. Gives false
+    /// when the MAC does not stop.
+    fn down() bool {
+        switch (state) {
+            .down, .failed => return true,
+            .up => stack.tcp.abort(&stack),
+            .bound, .linked => {},
+        }
+        state = .down;
+        if (!link.stop()) {
+            console.out.writeAll("[rcp] the ethernet mac did not stop\n") catch {};
+            return false;
+        }
+        console.out.writeAll("[rcp] ethernet mac stopped\n") catch {};
+        return true;
+    }
+
     fn waitLink() bool {
         if (link.waitLink(link_timeout_ms)) {
             state = .linked;
@@ -255,7 +277,10 @@ const Net = struct {
     }
 };
 
-fn reboot(mode: proto.Reboot.Mode, from: enum { jtag, tcp }) noreturn {
+/// Ends RCP after a REBOOT reply. Each mode stops the ethernet MAC first. The
+/// shell mode gives the exit when the MAC stops. The other modes, and a MAC
+/// that does not stop, reset the board.
+fn leave(mode: proto.Reboot.Mode, from: enum { jtag, tcp }) ?Exit {
     // Give the host time to read the reply before the reset.
     switch (from) {
         .jtag => {
@@ -264,8 +289,18 @@ fn reboot(mode: proto.Reboot.Mode, from: enum { jtag, tcp }) noreturn {
         },
         .tcp => if (net_on) Net.flush(soc.timebase_hz),
     }
-    // Weir has no shell yet, so the shell mode reboots as normal.
     if (mode != .stay_rcp) jtag.clearMode();
     console.out.print("[rcp] reboot, mode {s}\n", .{@tagName(mode)}) catch {};
+    switch (mode) {
+        .shell => {
+            // A MAC that still runs can write into memory that the shell gets.
+            if (!net_on or Net.down()) return .shell;
+            console.out.writeAll("[rcp] no Weir Shell, reboot\n") catch {};
+        },
+        // A reboot can fall back to a jump to the maskrom, which does not stop the MAC.
+        .normal, .stay_rcp => if (net_on) {
+            _ = Net.down();
+        },
+    }
     reset.reboot(.warm);
 }
