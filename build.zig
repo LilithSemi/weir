@@ -256,6 +256,7 @@ pub fn build(b: *std.Build) void {
     const pure_tests = [_][]const u8{
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
+        "src/apps/format.zig",
         "src/boot/extlinux.zig",
         "src/display/bmp.zig",
         "src/display/gop.zig",
@@ -287,6 +288,25 @@ pub fn build(b: *std.Build) void {
         });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
+
+    // The packer for the WAPP volume that the firmware embeds. A test depends
+    // on its build so it keeps compiling.
+    const appfs_pack = b.addExecutable(.{
+        .name = "appfs_pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/appfs_pack.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{
+                .name = "format",
+                .module = b.createModule(.{
+                    .root_source_file = b.path("src/apps/format.zig"),
+                    .target = b.graph.host,
+                }),
+            }},
+        }),
+    });
+    test_step.dependOn(&appfs_pack.step);
 
     // src/soc.zig resolves every SoC parameter at comptime from the embedded
     // device tree. Built for the host against the same tree and the same
