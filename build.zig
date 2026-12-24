@@ -130,6 +130,80 @@ pub fn build(b: *std.Build) void {
     const bios_date = b.option([]const u8, "bios-date", "SMBIOS BIOS release date, as MM/DD/YYYY") orelse "01/01/2026";
     const boot_splash = b.option(std.Build.LazyPath, "boot-splash", "BMP image drawn at the center of each display at boot") orelse b.path("assets/boot-splash.bmp");
 
+    const app_names = b.option([]const []const u8, "apps", "In-tree apps to embed") orelse &[_][]const u8{"shell"};
+    const app_files = b.option([]const std.Build.LazyPath, "app-files", "Prebuilt .efi files to embed as EFI\\apps\\<basename>") orelse &.{};
+    const startup_nsh = b.option(std.Build.LazyPath, "startup-nsh", "File to embed as startup.nsh");
+
+    // The packer for the WAPP volume that the firmware embeds.
+    const appfs_pack = b.addExecutable(.{
+        .name = "appfs_pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/appfs_pack.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{
+                .name = "format",
+                .module = b.createModule(.{
+                    .root_source_file = b.path("src/apps/format.zig"),
+                    .target = b.graph.host,
+                }),
+            }},
+        }),
+    });
+    const pack_apps = b.addRunArtifact(appfs_pack);
+    const apps_image = pack_apps.addOutputFileArg("weir-apps.img");
+    var app_count: usize = 0;
+    {
+        // Zig cannot link a riscv64 PE. The apps link as a static PIE in ELF
+        // form, and elf2efi writes the PE.
+        const elf2efi = b.addExecutable(.{
+            .name = "elf2efi",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/elf2efi.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+            }),
+        });
+        const app_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .uefi, .ofmt = .elf });
+        const app_uefi = b.dependency("uefi", .{
+            .target = app_target,
+            .optimize = .ReleaseSmall,
+        }).module("uefi");
+        for (app_names) |name| {
+            if (name.len == 0) continue;
+            const app = b.addExecutable(.{
+                .name = name,
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(b.fmt("apps/{s}/main.zig", .{name})),
+                    .target = app_target,
+                    .optimize = .ReleaseSmall,
+                    .imports = &.{.{ .name = "uefi", .module = app_uefi }},
+                }),
+            });
+            app.pie = true;
+            app.entry = .{ .symbol_name = "EfiMain" };
+            const efi_name = b.fmt("{s}.efi", .{name});
+            const convert = b.addRunArtifact(elf2efi);
+            convert.addFileArg(app.getEmittedBin());
+            const efi = convert.addOutputFileArg(efi_name);
+            pack_apps.addArg(b.fmt("EFI\\apps\\{s}", .{efi_name}));
+            pack_apps.addFileArg(efi);
+            const install_app = b.addInstallFileWithDir(efi, .{ .custom = "apps" }, efi_name);
+            b.getInstallStep().dependOn(&install_app.step);
+            app_count += 1;
+        }
+        for (app_files) |file| {
+            pack_apps.addArg(b.fmt("EFI\\apps\\{s}", .{std.fs.path.basename(file.getDisplayName())}));
+            pack_apps.addFileArg(file);
+            app_count += 1;
+        }
+        if (startup_nsh) |file| {
+            pack_apps.addArg("startup.nsh");
+            pack_apps.addFileArg(file);
+            app_count += 1;
+        }
+    }
+
     const options = b.addOptions();
     options.addOption(bool, "has_aml", aml_path != null);
     options.addOption(bool, "has_dtb", dtb_path != null);
@@ -146,6 +220,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "serial_update", serial_update);
     options.addOption(bool, "netboot_first", netboot_first);
     options.addOption(bool, "rcp", rcp);
+    options.addOption(bool, "has_apps", app_count > 0);
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -197,6 +272,7 @@ pub fn build(b: *std.Build) void {
     if (initrd_path) |p| mod.addAnonymousImport("weir_initrd", .{ .root_source_file = p });
     if (board_info_path) |p| mod.addAnonymousImport("board_info", .{ .root_source_file = p });
     mod.addAnonymousImport("boot_splash", .{ .root_source_file = boot_splash });
+    if (app_count > 0) mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps_image });
 
     if (payload_path) |lp| {
         mod.addAnonymousImport("weir_payload", .{ .root_source_file = lp });
@@ -240,11 +316,16 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/pack-fw.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseFast,
+            .imports = &.{
+                .{ .name = "dtree", .module = dtree_host },
+                .{ .name = "fdt_bases", .module = fdt_bases_mod },
+            },
         }),
     });
     const pack = b.addRunArtifact(packer);
     pack.addFileArg(bin.getOutput());
     const packed_bin = pack.addOutputFileArg("weir-firmware-packed.bin");
+    if (dtb_path) |lp| pack.addFileArg(lp) else pack.addArg("");
     const install_packed = b.addInstallBinFile(packed_bin, "weir-firmware-packed.bin");
     b.getInstallStep().dependOn(&install_packed.step);
 
@@ -253,6 +334,7 @@ pub fn build(b: *std.Build) void {
     // belong here. The files in `pure_tests` are such modules: they lay out
     // table bytes and nothing else, so their tests pin the tables an OS reads.
     const test_step = b.step("test", "Run the unit tests");
+    test_step.dependOn(&appfs_pack.step);
     const pure_tests = [_][]const u8{
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
@@ -289,25 +371,6 @@ pub fn build(b: *std.Build) void {
         });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-
-    // The packer for the WAPP volume that the firmware embeds. A test depends
-    // on its build so it keeps compiling.
-    const appfs_pack = b.addExecutable(.{
-        .name = "appfs_pack",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/appfs_pack.zig"),
-            .target = b.graph.host,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{
-                .name = "format",
-                .module = b.createModule(.{
-                    .root_source_file = b.path("src/apps/format.zig"),
-                    .target = b.graph.host,
-                }),
-            }},
-        }),
-    });
-    test_step.dependOn(&appfs_pack.step);
 
     // src/soc.zig resolves every SoC parameter at comptime from the embedded
     // device tree. Built for the host against the same tree and the same

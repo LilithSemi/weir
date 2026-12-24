@@ -28,6 +28,9 @@ pub const boot_manager: bool = options.boot_manager;
 /// Initramfs to serve the Linux kernel via LoadFile2, or null.
 pub const initrd: ?[]const u8 = if (options.has_initrd) @embedFile("weir_initrd")[0..] else null;
 
+/// The WAPP volume of in-tree EFI apps, or null when none are embedded.
+pub const apps_image: ?[]const u8 = if (options.has_apps) @embedFile("weir_apps") else null;
+
 pub const version: std.SemanticVersion = options.version;
 
 /// The BIOS release date the SMBIOS tables report, as MM/DD/YYYY.

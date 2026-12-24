@@ -2,11 +2,15 @@
 //! result can be flashed to the `river-firmware` partition. src/fsbl/flash.zig
 //! reads this header to find and size the main image.
 //!
-//! Usage: pack-fw <input> <output>
+//! Usage: pack-fw <input> <output> <dtb-path>
+//!   dtb-path : the SoC device tree, or "" to use the defaults in fdt_bases.
+//! The tool fails when the input is larger than the `river-firmware` partition.
 //! Output layout: 4-byte little-endian magic 'WEIR', 4-byte little-endian
 //! length, then the input bytes.
 
 const std = @import("std");
+const dtree = @import("dtree");
+const fdt_bases = @import("fdt_bases");
 
 const MAGIC: u32 = 0x52494557; // 'WEIR' little-endian
 
@@ -19,9 +23,30 @@ pub fn main(init: std.process.Init) !void {
     _ = args.skip(); // zippy:ignore discarded_error -- the tool ignores the program name arg
     const in_path = args.next() orelse return error.Usage;
     const out_path = args.next() orelse return error.Usage;
+    const dtb_path = args.next() orelse return error.Usage;
+
+    var bases: fdt_bases.Bases = .{};
+    if (dtb_path.len != 0) {
+        const file = if (std.fs.path.isAbsolute(dtb_path))
+            try std.Io.Dir.openFileAbsolute(io, dtb_path, .{})
+        else
+            try std.Io.Dir.cwd().openFile(io, dtb_path, .{});
+        defer file.close(io);
+        const fdt = try dtree.Reader.initFile(gpa, io, file);
+        defer fdt.deinit();
+        fdt_bases.parse(&fdt, &bases);
+    }
 
     const image = try std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .unlimited);
     defer gpa.free(image);
+
+    if (image.len > bases.fw_max) {
+        std.debug.print(
+            "error: weir-firmware.bin is {d} bytes, the river-firmware partition holds {d}\n",
+            .{ image.len, bases.fw_max },
+        );
+        return error.FirmwareTooLarge;
+    }
 
     var header: [8]u8 = undefined;
     std.mem.writeInt(u32, header[0..4], MAGIC, .little);
