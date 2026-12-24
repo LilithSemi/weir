@@ -40,7 +40,7 @@ zig build -Ddtb=board.dtb
 | `-Dserial-update` | Offer the serial update mode before the boot manager. See [serial-update.md](serial-update.md). |
 | `-Dnetboot-first` | Do the netboot before the block devices. Used only with a modem node in the device tree. See [netboot.md](netboot.md). |
 | `-Drcp` | Run the RCP server when the host asks for it over JTAG. See [rcp.md](rcp.md). |
-| `-Dapps=NAME` | Build the in-tree app `apps/NAME` into the apps volume. Give it again for each app. Default `shell`. See [apps.md](apps.md). |
+| `-Dapps=NAME` | Build the in-tree app `apps/NAME` into the apps volume. Give it again for each app. The default is `shell` and `bootmgr`. See [apps.md](apps.md). |
 | `-Dapp-files=PATH` | Add a prebuilt EFI file to `\EFI\apps` of the apps volume. See [apps.md](apps.md). |
 | `-Dstartup-nsh=PATH` | Add a file as `\startup.nsh` of the apps volume. See [apps.md](apps.md). |
 | `-Dboot-splash=PATH` | BMP image drawn at the center of each display at boot. Default `assets/boot-splash.bmp`. See [device-tree.md](device-tree.md#displays). |

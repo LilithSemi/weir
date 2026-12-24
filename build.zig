@@ -194,7 +194,7 @@ pub fn build(b: *std.Build) void {
     const bios_date = b.option([]const u8, "bios-date", "SMBIOS BIOS release date, as MM/DD/YYYY") orelse "01/01/2026";
     const boot_splash = b.option(std.Build.LazyPath, "boot-splash", "BMP image drawn at the center of each display at boot") orelse b.path("assets/boot-splash.bmp");
 
-    const app_names = b.option([]const []const u8, "apps", "In-tree apps to embed") orelse &[_][]const u8{"shell"};
+    const app_names = b.option([]const []const u8, "apps", "In-tree apps to embed") orelse &[_][]const u8{ "shell", "bootmgr" };
     const app_files = b.option([]const std.Build.LazyPath, "app-files", "Prebuilt .efi files to embed as EFI\\apps\\<basename>") orelse &.{};
     const startup_nsh = b.option(std.Build.LazyPath, "startup-nsh", "File to embed as startup.nsh");
 

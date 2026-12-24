@@ -23,7 +23,7 @@ These build options fill the volume:
 
 | Option | Meaning |
 | --- | --- |
-| `-Dapps=NAME` | Build `apps/NAME/main.zig` and add it as `\EFI\apps\NAME.efi`. Give the option again for each app. The default is `shell`. `-Dapps=` gives no in-tree app. |
+| `-Dapps=NAME` | Build `apps/NAME/main.zig` and add it as `\EFI\apps\NAME.efi`. Give the option again for each app. The default is `shell` and `bootmgr`. `-Dapps=` gives no in-tree app. |
 | `-Dapp-files=PATH` | Add a prebuilt EFI file as `\EFI\apps\<file name>`. Give the option again for each file. |
 | `-Dstartup-nsh=PATH` | Add a file as `\startup.nsh`. The Weir Shell runs it at start. |
 
