@@ -27,6 +27,7 @@ clock rate from `clock-frequency` where it needs one.
 | SPI master | `harbor,spi`, `midstall,harbor-spi` | SPI base for an SD card |
 | Display | `harbor,display` | register base, fixed framebuffer |
 | RCP | `river,ctrl-proto` | register base for the status page and the RCP server |
+| Ethernet | `harbor,ethernet-1` | register base, MDIO clock, PHY address, speed, MAC address. See [Ethernet](#ethernet) |
 | Power controller | `harbor,power-controller` | reboot, soft off, reset cause. See [Reset and power](#reset-and-power) |
 | Reset controller | `harbor,reset-controller` | reset cause |
 
@@ -229,6 +230,24 @@ When the tree has a `simple-framebuffer` node, the FSBL writes zeros to the
 memory of its first `reg` entry after the memory bring-up and prints
 `[fsbl] framebuffer: cleared`. A display that shows this memory from reset is
 then black until Weir or an OS draws on it.
+
+## Ethernet
+
+Weir uses the first node with the compatible `harbor,ethernet-1` that is not
+disabled. The RCP server uses it to serve RCP over TCP, see [rcp.md](rcp.md).
+A tree with no such node gives an image with no network code for RCP.
+
+| Property | Use |
+|---|---|
+| `reg` | The register base. |
+| `clock-frequency` | The clock of the MDIO divider, in Hz. Necessary. |
+| `phy-handle` | A phandle to the PHY node. Its `reg` is the PHY address on the MDIO bus, 0 to 31. The default PHY address is 7. |
+| `max-speed` | The highest link speed in Mbit/s. At 1000 or more Weir allows 1000, at 100 or more it allows 100, else 10. The default is 1000. |
+| `local-mac-address`, `mac-address` | The MAC address, 6 bytes. Weir uses the first one that is not all zero. A multicast address is an error. |
+
+Without a MAC address in the tree, Weir makes a locally administered address
+from the model name and the unit ID. With no unit ID, the address changes at
+each boot.
 
 ## On-chip SRAM
 
