@@ -17,7 +17,7 @@ var device: harbor_eth.HarborEth = undefined;
 /// The address from the tree, or a locally administered one.
 pub fn macAddress() eth.Mac {
     if (soc.eth) |e| if (e.mac) |mac| return mac;
-    return eth.localMac(soc.model, unit_id.read(), clint.time());
+    return eth.localMac(soc.model, unit_id.read());
 }
 
 fn nowUs() u64 {
@@ -25,8 +25,8 @@ fn nowUs() u64 {
     return @truncate(us);
 }
 
-/// Resets the MAC and the PHY, then waits for a link for `timeout_ms`. Call it once.
-pub fn bringUp(timeout_ms: u64) error{ NoDevice, BadId, NoPhy, NoLink }!*harbor_eth.HarborEth {
+/// Resets the MAC and the PHY and sets the address `mac`. Call it once.
+pub fn bind(mac: eth.Mac) error{ NoDevice, BadId, NoPhy }!*harbor_eth.HarborEth {
     const e = soc.eth orelse return error.NoDevice;
     const end = @as(u64, @intFromPtr(&buffers)) + @sizeOf(harbor_eth.Buffers);
     if (end > @as(u64, 1) << 32) return error.BadId;
@@ -34,10 +34,15 @@ pub fn bringUp(timeout_ms: u64) error{ NoDevice, BadId, NoPhy, NoLink }!*harbor_
         .clock_hz = e.clock_hz,
         .phy_addr = e.phy_addr,
         .max_speed = if (e.max_speed_mbps >= 1000) .s1000 else if (e.max_speed_mbps >= 100) .s100 else .s10,
-        .mac = macAddress(),
+        .mac = mac,
         .now_us = nowUs,
     });
     try device.init();
-    _ = device.link(timeout_ms * std.time.us_per_ms) orelse return error.NoLink;
     return &device;
+}
+
+/// Waits for the link for `timeout_ms` after `bind`. After a timeout, call it
+/// again to wait more. After it gives true, do not call it again.
+pub fn waitLink(timeout_ms: u64) bool {
+    return device.link(timeout_ms * std.time.us_per_ms) != null;
 }

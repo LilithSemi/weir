@@ -134,6 +134,21 @@ pub const Decoder = struct {
         }
     }
 
+    /// The part of the buffer that the rest of the current frame can go into
+    /// with no check of each byte. `feed` checks the header before the decoder
+    /// holds `header_len` bytes. The last byte must go through `feed`, so the
+    /// CRC check runs. Call `advance` with the count of bytes put in.
+    pub fn payloadSpace(self: *Decoder) []u8 {
+        if (self.delivered or self.len < header_len) return &.{};
+        const payload_len = std.mem.readInt(u32, self.buf[offset_len..][0..4], .little);
+        return self.buf[self.len .. header_len + payload_len + trailer_len - 1];
+    }
+
+    pub fn advance(self: *Decoder, count: usize) void {
+        assert(count <= self.payloadSpace().len);
+        self.len += count;
+    }
+
     fn drop(self: *Decoder, count: usize) void {
         assert(count <= self.len);
         std.mem.copyForwards(u8, self.buf[0 .. self.len - count], self.buf[count..self.len]);

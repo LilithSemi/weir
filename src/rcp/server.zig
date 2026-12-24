@@ -1,5 +1,9 @@
 //! The RCP request handlers, over any byte transport. A transport gives
-//! `rxByte() ?u8`, `txFree() u32`, `txByte(u8)` and `info() proto.Info`.
+//! `rxByte() ?u8`, `txFree() u32`, `txByte(u8)` and `info() proto.Info`. It
+//! can also give `rxRead([]u8) usize` and `txWrite([]const u8) usize`, to
+//! move the data of a large frame in one call, and `txBegin()`, which the
+//! server calls before each reply. A network transport gives `peer() u32`, the
+//! address of the client, for the HELLO lock.
 
 const std = @import("std");
 const proto = @import("proto.zig");
@@ -7,6 +11,7 @@ const conduit = @import("conduit");
 
 const Block = conduit.device.Block;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const assert = std.debug.assert;
 
 pub const block_size = 512;
 
@@ -15,9 +20,28 @@ pub const max_read_blocks = 64 * 1024 / block_size;
 
 pub const ErrCode = proto.ErrCode;
 
+pub const Options = struct {
+    /// Set for a network transport. Then each request waits for a HELLO with this token.
+    token: ?*const [proto.token_len]u8 = null,
+    /// The clock for the HELLO lock. Set it with `token`.
+    now_ms: ?*const fn () u64 = null,
+};
+
+/// After a wrong token, each HELLO gets bad_token with no compare for this long.
+pub const hello_lock_ms = 1000;
+
 pub const Action = union(enum) {
     none,
     reboot: proto.Reboot,
+    /// The caller brings up the network and then calls `replyNetUp` with `seq`.
+    net_up: struct { req: proto.NetUp, seq: u16 },
+    /// The caller closes the connection after a bad_token reply.
+    drop_client,
+};
+
+pub const NetUpResult = union(enum) {
+    ok: proto.NetUpReply,
+    err: ErrCode,
 };
 
 const Failure = struct {
@@ -29,30 +53,65 @@ const Failure = struct {
 const Outcome = union(enum) {
     ok: []const u8,
     err: Failure,
+    /// The reply comes later from the caller.
+    later,
 };
 
 pub fn Server(comptime Transport: type) type {
     return struct {
         transport: Transport,
         devices: []const Block,
+        token: ?*const [proto.token_len]u8,
+        /// False until a HELLO with the token, on a transport with a token.
+        open: bool,
+        now_ms: ?*const fn () u64,
+        /// The lock is for the client address `hello_locked_peer` only, so a bad
+        /// HELLO from one host does not keep out the others. It stays after
+        /// `reset`, so a new connection does not end the lock.
+        hello_locked_until: u64,
+        hello_locked_peer: u32,
         decoder: proto.Decoder,
         payload: [proto.max_payload]u8,
         frame: [proto.header_len + proto.max_payload + proto.trailer_len]u8,
 
         const Self = @This();
+        const Deref = switch (@typeInfo(Transport)) {
+            .pointer => |p| p.child,
+            else => Transport,
+        };
+        const bulk_rx = @hasDecl(Deref, "rxRead");
+        const bulk_tx = @hasDecl(Deref, "txWrite");
+        const tx_begin = @hasDecl(Deref, "txBegin");
+        const has_peer = @hasDecl(Deref, "peer");
 
         /// The buffers are too large for the stack, so the caller keeps the
         /// server in static memory and sets it up in place.
-        pub fn init(self: *Self, transport: Transport, devices: []const Block) void {
+        pub fn init(self: *Self, transport: Transport, devices: []const Block, opts: Options) void {
             self.transport = transport;
             self.devices = devices;
+            self.token = opts.token;
+            assert((opts.token == null) == (opts.now_ms == null));
+            self.now_ms = opts.now_ms;
+            self.hello_locked_until = 0;
+            self.hello_locked_peer = 0;
+            self.reset();
+        }
+
+        /// For a new client: drops the partial frame, and asks for a HELLO again.
+        pub fn reset(self: *Self) void {
             self.decoder.reset();
+            self.open = self.token == null;
         }
 
         /// Answers every frame in the bytes that wait in the transport. It
-        /// stops after a REBOOT reply, so the caller can do the reset.
+        /// stops after a REBOOT reply or a NET_UP request, so the caller can act.
         pub fn poll(self: *Self) Action {
-            while (self.transport.rxByte()) |byte| {
+            while (true) {
+                if (bulk_rx) {
+                    const space = self.decoder.payloadSpace();
+                    if (space.len > 0) self.decoder.advance(self.transport.rxRead(space));
+                }
+                const byte = self.transport.rxByte() orelse break;
                 const frame = self.decoder.feed(byte) orelse continue;
                 const action = self.answer(frame);
                 if (action != .none) return action;
@@ -70,22 +129,47 @@ pub fn Server(comptime Transport: type) type {
             self.decoder.reset();
         }
 
+        pub fn replyNetUp(self: *Self, seq: u16, result: NetUpResult) void {
+            switch (result) {
+                .ok => |up| {
+                    const n = up.write(&self.payload);
+                    self.reply(seq, .{ .ok = self.payload[0..n] });
+                },
+                .err => |code| self.reply(seq, .{ .err = .{ .code = code, .msg = switch (code) {
+                    .no_link => "no ethernet link",
+                    .no_lease => "no dhcp lease",
+                    else => "net up failed",
+                } } }),
+            }
+        }
+
         fn answer(self: *Self, frame: proto.Frame) Action {
             var action: Action = .none;
-            const len = switch (self.handle(frame, &action)) {
-                .ok => |payload| proto.encode(&self.frame, .ok, frame.seq, payload),
-                .err => |f| blk: {
-                    const n = (proto.Err{ .code = @backingInt(f.code), .lba = f.lba, .msg = f.msg }).write(&self.payload);
-                    break :blk proto.encode(&self.frame, .err, frame.seq, self.payload[0..n]);
-                },
-            } catch unreachable;
-            self.send(self.frame[0..len]);
+            const outcome = self.handle(frame, &action);
+            if (outcome != .later) self.reply(frame.seq, outcome);
             return action;
         }
 
+        fn reply(self: *Self, seq: u16, outcome: Outcome) void {
+            const len = switch (outcome) {
+                .ok => |payload| proto.encode(&self.frame, .ok, seq, payload),
+                .err => |f| blk: {
+                    const n = (proto.Err{ .code = @backingInt(f.code), .lba = f.lba, .msg = f.msg }).write(&self.payload);
+                    break :blk proto.encode(&self.frame, .err, seq, self.payload[0..n]);
+                },
+                .later => unreachable,
+            } catch unreachable;
+            self.send(self.frame[0..len]);
+        }
+
         fn send(self: *Self, bytes: []const u8) void {
+            if (tx_begin) self.transport.txBegin();
             var done: usize = 0;
             while (done < bytes.len) {
+                if (bulk_tx) {
+                    done += self.transport.txWrite(bytes[done..]);
+                    continue;
+                }
                 const free = @min(self.transport.txFree(), bytes.len - done);
                 for (bytes[done..][0..free]) |byte| self.transport.txByte(byte);
                 done += free;
@@ -93,6 +177,8 @@ pub fn Server(comptime Transport: type) type {
         }
 
         fn handle(self: *Self, frame: proto.Frame, action: *Action) Outcome {
+            const gated = frame.kind != .hello and frame.kind != .ok and frame.kind != .err;
+            if (gated and !self.open) return .{ .err = .{ .code = .not_open, .msg = "send hello first" } };
             return switch (frame.kind) {
                 .info => blk: {
                     const n = self.transport.info().write(&self.payload);
@@ -106,9 +192,36 @@ pub fn Server(comptime Transport: type) type {
                     action.* = .{ .reboot = req };
                     break :blk .{ .ok = "" };
                 },
-                .net_up, .hello, .blk_stream => .{ .err = .{ .code = .not_open, .msg = "no network" } },
+                .net_up => blk: {
+                    if (self.token != null) break :blk .{ .err = .{ .code = .bad_request, .msg = "net up is for jtag" } };
+                    const req = proto.NetUp.read(frame.payload) catch break :blk badRequest();
+                    action.* = .{ .net_up = .{ .req = req, .seq = frame.seq } };
+                    break :blk .later;
+                },
+                .hello => self.hello(frame.payload, action),
+                .blk_stream => .{ .err = .{ .code = .not_open, .msg = "no stream" } },
                 .ok, .err => .{ .err = .{ .code = .not_a_request, .msg = "not a req" } },
             };
+        }
+
+        fn hello(self: *Self, bytes: []const u8, action: *Action) Outcome {
+            const token = self.token orelse return .{ .err = .{ .code = .bad_request, .msg = "hello is for tcp" } };
+            const req = proto.Hello.read(bytes) catch return badRequest();
+            const now = self.now_ms.?();
+            self.open = false;
+            const peer: u32 = if (has_peer) self.transport.peer() else 0;
+            if (peer == self.hello_locked_peer and now < self.hello_locked_until) {
+                action.* = .drop_client;
+                return .{ .err = .{ .code = .bad_token, .msg = "wait after a bad token" } };
+            }
+            if (!std.crypto.timing_safe.eql([proto.token_len]u8, req.token, token.*)) {
+                self.hello_locked_until = now + hello_lock_ms;
+                self.hello_locked_peer = peer;
+                action.* = .drop_client;
+                return .{ .err = .{ .code = .bad_token, .msg = "bad token" } };
+            }
+            self.open = true;
+            return .{ .ok = "" };
         }
 
         fn device(self: *const Self, dev: u8, lba: u64, count: u64) union(enum) { ok: Block, err: Failure } {
@@ -181,6 +294,10 @@ fn badRequest() Outcome {
 
 const testing = std.testing;
 
+test {
+    _ = @import("entropy.zig");
+}
+
 const Fake = struct {
     rx: []const u8 = "",
     rx_at: usize = 0,
@@ -188,6 +305,7 @@ const Fake = struct {
     tx_len: usize = 0,
     /// The free space that each txFree call gives, to test a full FIFO.
     free: u32 = 7,
+    peer_ip: u32 = 0xC0A8_0105,
 
     const info_value: proto.Info = .{
         .stage = 3,
@@ -220,6 +338,10 @@ const Fake = struct {
 
     pub fn info(_: *Fake) proto.Info {
         return info_value;
+    }
+
+    pub fn peer(self: *Fake) u32 {
+        return self.peer_ip;
     }
 };
 
@@ -256,12 +378,13 @@ var test_ram: Ram = .{};
 var test_reply: proto.Decoder = .{};
 var test_request: [proto.header_len + proto.max_payload + proto.trailer_len]u8 = undefined;
 var test_devices: [1]Block = undefined;
+var test_action: Action = .none;
 
 fn setUp() void {
     test_fake = .{};
     test_ram = .{};
     test_devices = .{test_ram.block()};
-    test_server.init(&test_fake, &test_devices);
+    test_server.init(&test_fake, &test_devices, .{});
 }
 
 fn request(kind: proto.Type, seq: u16, payload: []const u8) []const u8 {
@@ -274,7 +397,7 @@ fn exchange(bytes: []const u8) ?proto.Frame {
     test_fake.rx = bytes;
     test_fake.rx_at = 0;
     test_fake.tx_len = 0;
-    _ = test_server.poll();
+    test_action = test_server.poll();
     test_reply.reset();
     var reply: ?proto.Frame = null;
     for (test_fake.tx[0..test_fake.tx_len]) |byte| {
@@ -364,4 +487,258 @@ test "REBOOT replies, then asks the caller for the reset" {
     }
     try testing.expectEqual(proto.Type.ok, reply.?.kind);
     try testing.expectEqual(@as(u16, 9), reply.?.seq);
+}
+
+const test_token: [proto.token_len]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+var test_clock: u64 = 0;
+
+fn testNow() u64 {
+    return test_clock;
+}
+
+fn setUpTcp() void {
+    setUp();
+    test_clock = 0;
+    test_server.init(&test_fake, &test_devices, .{ .token = &test_token, .now_ms = testNow });
+}
+
+fn helloRequest(seq: u16, token: [proto.token_len]u8) []const u8 {
+    var payload: [proto.token_len]u8 = undefined;
+    _ = (proto.Hello{ .token = token }).write(&payload);
+    return request(.hello, seq, &payload);
+}
+
+test "with a token, each request waits for a HELLO with the right token" {
+    setUpTcp();
+    try expectErr(exchange(request(.info, 1, "")), .not_open);
+    var range: [13]u8 = undefined;
+    _ = (proto.BlkRead{ .dev = 0, .lba = 0, .count = 1 }).write(&range);
+    try expectErr(exchange(request(.blk_read, 2, &range)), .not_open);
+
+    var wrong = test_token;
+    wrong[15] ^= 0x80;
+    try expectErr(exchange(helloRequest(3, wrong)), .bad_token);
+    try expectErr(exchange(request(.info, 4, "")), .not_open);
+    test_clock = hello_lock_ms;
+
+    const ok = exchange(helloRequest(5, test_token)) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, ok.kind);
+    try testing.expectEqual(@as(u16, 5), ok.seq);
+    const info = exchange(request(.info, 6, "")) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, info.kind);
+    try testing.expectEqual(Fake.info_value, try proto.Info.read(info.payload));
+
+    // A wrong HELLO after a right one closes the session again.
+    try expectErr(exchange(helloRequest(7, wrong)), .bad_token);
+    try expectErr(exchange(request(.info, 8, "")), .not_open);
+}
+
+test "NET_UP on the network transport is a bad request" {
+    setUpTcp();
+    _ = exchange(helloRequest(1, test_token));
+    var payload: [proto.NetUp.size]u8 = undefined;
+    _ = (proto.NetUp{ .mode = .dhcp, .ip = 0, .prefix = 0, .gw = 0 }).write(&payload);
+    test_fake.rx = request(.net_up, 2, &payload);
+    test_fake.rx_at = 0;
+    test_fake.tx_len = 0;
+    try testing.expectEqual(Action.none, test_server.poll());
+    test_reply.reset();
+    var reply: ?proto.Frame = null;
+    for (test_fake.tx[0..test_fake.tx_len]) |byte| {
+        if (test_reply.feed(byte)) |frame| reply = frame;
+    }
+    try expectErr(reply, .bad_request);
+}
+
+test "HELLO with no token is a bad request" {
+    setUp();
+    try expectErr(exchange(helloRequest(1, test_token)), .bad_request);
+}
+
+test "reset asks for a HELLO again and drops the partial frame" {
+    setUpTcp();
+    _ = exchange(helloRequest(1, test_token));
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 2, "")).?.kind);
+
+    const bytes = request(.info, 3, "");
+    test_fake.rx = bytes[0..5];
+    test_fake.rx_at = 0;
+    _ = test_server.poll();
+    try testing.expectEqual(@as(usize, 5), test_server.partial());
+    test_server.reset();
+    try testing.expectEqual(@as(usize, 0), test_server.partial());
+    try expectErr(exchange(request(.info, 4, "")), .not_open);
+}
+
+test "NET_UP on JTAG gives the parsed request and its seq, with no reply yet" {
+    setUp();
+    const up: proto.NetUp = .{ .mode = .static, .ip = 0xC0A80132, .prefix = 24, .gw = 0xC0A80101 };
+    var payload: [proto.NetUp.size]u8 = undefined;
+    _ = up.write(&payload);
+    test_fake.rx = request(.net_up, 0x4242, &payload);
+    test_fake.rx_at = 0;
+    test_fake.tx_len = 0;
+    const action = test_server.poll();
+    try testing.expectEqual(up, action.net_up.req);
+    try testing.expectEqual(@as(u16, 0x4242), action.net_up.seq);
+    try testing.expectEqual(@as(usize, 0), test_fake.tx_len);
+
+    // A bad payload gets its reply at once.
+    payload[5] = 33;
+    try expectErr(exchange(request(.net_up, 2, &payload)), .bad_request);
+}
+
+test "replyNetUp writes the 27 byte payload in little endian, or the error" {
+    setUp();
+    test_fake.tx_len = 0;
+    test_server.replyNetUp(0x77, .{ .ok = .{ .ip = 0xC0A80132, .prefix = 24, .gw = 0xC0A80101, .port = 7700, .token = test_token } });
+    test_reply.reset();
+    var reply: ?proto.Frame = null;
+    for (test_fake.tx[0..test_fake.tx_len]) |byte| {
+        if (test_reply.feed(byte)) |frame| reply = frame;
+    }
+    const frame = reply orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, frame.kind);
+    try testing.expectEqual(@as(u16, 0x77), frame.seq);
+    const want = [_]u8{ 0x32, 0x01, 0xa8, 0xc0, 24, 0x01, 0x01, 0xa8, 0xc0, 0x14, 0x1e } ++ test_token;
+    try testing.expectEqual(@as(usize, 27), frame.payload.len);
+    try testing.expectEqualSlices(u8, &want, frame.payload);
+
+    test_fake.tx_len = 0;
+    test_server.replyNetUp(0x78, .{ .err = .no_lease });
+    test_reply.reset();
+    reply = null;
+    for (test_fake.tx[0..test_fake.tx_len]) |byte| {
+        if (test_reply.feed(byte)) |f| reply = f;
+    }
+    try expectErr(reply, .no_lease);
+    try testing.expectEqual(@as(u16, 0x78), reply.?.seq);
+}
+
+/// A transport with the bulk calls, which moves at most `chunk` bytes in each call.
+const BulkFake = struct {
+    fake: Fake = .{},
+    chunk: usize = 1000,
+    bulk_reads: usize = 0,
+
+    pub fn rxByte(self: *BulkFake) ?u8 {
+        return self.fake.rxByte();
+    }
+
+    pub fn rxRead(self: *BulkFake, buf: []u8) usize {
+        const n = @min(buf.len, self.chunk, self.fake.rx.len - self.fake.rx_at);
+        @memcpy(buf[0..n], self.fake.rx[self.fake.rx_at..][0..n]);
+        self.fake.rx_at += n;
+        if (n > 0) self.bulk_reads += 1;
+        return n;
+    }
+
+    pub fn txFree(self: *BulkFake) u32 {
+        return self.fake.txFree();
+    }
+
+    pub fn txByte(self: *BulkFake, byte: u8) void {
+        self.fake.txByte(byte);
+    }
+
+    pub fn txWrite(self: *BulkFake, bytes: []const u8) usize {
+        const n = @min(bytes.len, self.chunk);
+        @memcpy(self.fake.tx[self.fake.tx_len..][0..n], bytes[0..n]);
+        self.fake.tx_len += n;
+        return n;
+    }
+
+    pub fn info(self: *BulkFake) proto.Info {
+        return self.fake.info();
+    }
+};
+
+var test_bulk_server: Server(*BulkFake) = undefined;
+var test_bulk: BulkFake = .{};
+
+fn bulkExchange(bytes: []const u8) ?proto.Frame {
+    test_bulk.fake.rx = bytes;
+    test_bulk.fake.rx_at = 0;
+    test_bulk.fake.tx_len = 0;
+    _ = test_bulk_server.poll();
+    test_reply.reset();
+    var reply: ?proto.Frame = null;
+    for (test_bulk.fake.tx[0..test_bulk.fake.tx_len]) |byte| {
+        if (test_reply.feed(byte)) |frame| reply = frame;
+    }
+    return reply;
+}
+
+test "the bulk calls move a 32 KiB write and read, and a bad CRC still drops the frame" {
+    test_ram = .{};
+    test_devices = .{test_ram.block()};
+    test_bulk = .{};
+    test_bulk_server.init(&test_bulk, &test_devices, .{});
+
+    var data: [64 * block_size]u8 = undefined;
+    for (&data, 0..) |*b, i| b.* = @truncate(i * 13 + 1);
+    const payload = try testing.allocator.alloc(u8, 9 + data.len);
+    defer testing.allocator.free(payload);
+    const n = (proto.BlkWrite{ .dev = 0, .lba = 0, .data = &data }).write(payload);
+
+    // The same frame with a bad CRC, then the good frame.
+    const good = request(.blk_write, 1, payload[0..n]);
+    const both = try testing.allocator.alloc(u8, 2 * good.len);
+    defer testing.allocator.free(both);
+    @memcpy(both[0..good.len], good);
+    both[good.len - 1] ^= 0x01;
+    @memcpy(both[good.len..], good);
+    const written = bulkExchange(both) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, written.kind);
+    try testing.expectEqualSlices(u8, &data, &test_ram.mem);
+    try testing.expect(test_bulk.bulk_reads > 2 * data.len / test_bulk.chunk - 2);
+
+    var range: [13]u8 = undefined;
+    _ = (proto.BlkRead{ .dev = 0, .lba = 0, .count = 64 }).write(&range);
+    const read = bulkExchange(request(.blk_read, 2, &range)) orelse return error.TestExpectedReply;
+    try testing.expectEqual(@as(u16, 2), read.seq);
+    try testing.expectEqualSlices(u8, &data, read.payload);
+}
+
+test "a wrong HELLO drops the client and locks HELLO for 1 s, also over a reset" {
+    setUpTcp();
+    var wrong = test_token;
+    wrong[0] ^= 1;
+    test_clock = 5000;
+    try expectErr(exchange(helloRequest(1, wrong)), .bad_token);
+    try testing.expectEqual(Action.drop_client, test_action);
+
+    // The right token in the lock gets bad_token, and the lock does not grow.
+    test_server.reset();
+    test_clock = 5000 + hello_lock_ms - 1;
+    try expectErr(exchange(helloRequest(2, test_token)), .bad_token);
+    try testing.expectEqual(Action.drop_client, test_action);
+    try expectErr(exchange(request(.info, 3, "")), .not_open);
+
+    test_clock = 5000 + hello_lock_ms;
+    const ok = exchange(helloRequest(4, test_token)) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, ok.kind);
+    try testing.expectEqual(Action.none, test_action);
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 5, "")).?.kind);
+}
+
+test "a bad HELLO locks only its own address, and a right HELLO from another address opens" {
+    setUpTcp();
+    var wrong = test_token;
+    wrong[3] ^= 1;
+    test_clock = 100;
+    test_fake.peer_ip = 0xC0A8_010A;
+    try expectErr(exchange(helloRequest(1, wrong)), .bad_token);
+    try testing.expectEqual(Action.drop_client, test_action);
+
+    test_server.reset();
+    test_fake.peer_ip = 0xC0A8_010B;
+    const ok = exchange(helloRequest(2, test_token)) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, ok.kind);
+    try testing.expectEqual(Action.none, test_action);
+
+    // The first address is still locked.
+    test_server.reset();
+    test_fake.peer_ip = 0xC0A8_010A;
+    try expectErr(exchange(helloRequest(3, test_token)), .bad_token);
 }
