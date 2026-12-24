@@ -185,6 +185,18 @@ pub fn propCell(dtb: []const u8, compatible: []const u8, name: []const u8, index
     return std.mem.readInt(u32, value[start..][0..cell_bytes], .big);
 }
 
+/// The position of `want` in a string list property of the first node with
+/// this compatible.
+pub fn propStringIndex(dtb: []const u8, compatible: []const u8, name: []const u8, want: []const u8) ?usize {
+    const node = find(dtb, .{ .compatible = .{ .id = compatible, .index = 0 } }, name) orelse return null;
+    var it = std.mem.splitScalar(u8, node.prop orelse return null, 0);
+    var index: usize = 0;
+    while (it.next()) |s| : (index += 1) {
+        if (std.mem.eql(u8, s, want)) return index;
+    }
+    return null;
+}
+
 /// A property with one address and size pair, in the cells of the parent, of
 /// node number `index` of the nodes with this compatible.
 pub fn nthPropRegion(dtb: []const u8, compatible: []const u8, index: usize, name: []const u8) ?Region {
@@ -340,6 +352,25 @@ test "a node is found by its phandle" {
     try testing.expectEqual(@as(u64, 0x81e00000), r.base);
     try testing.expectEqual(@as(u64, 0x200000), r.size);
     try testing.expect(byPhandle(dtb, 8) == null);
+}
+
+test "the position of a string in a string list" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.beginNode("power@10005000");
+    try b.propString("compatible", "harbor,power-controller");
+    try b.prop("sleep-states", "s1\x00s3\x00s5\x00");
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    const id = "harbor,power-controller";
+    try testing.expectEqual(@as(?usize, 0), propStringIndex(dtb, id, "sleep-states", "s1"));
+    try testing.expectEqual(@as(?usize, 2), propStringIndex(dtb, id, "sleep-states", "s5"));
+    try testing.expectEqual(@as(?usize, null), propStringIndex(dtb, id, "sleep-states", "s4"));
+    try testing.expectEqual(@as(?usize, null), propStringIndex(dtb, id, "reboot-levels", "warm"));
+    try testing.expectEqual(@as(?usize, null), propStringIndex(dtb, "harbor,none", "sleep-states", "s1"));
 }
 
 test "a property with no value is present" {

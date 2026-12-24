@@ -77,5 +77,5 @@ fn reboot(dev: ctrl_proto.Device, stay_rcp: bool) noreturn {
     while (dev.txFree() < ctrl_proto.fifo_depth and clint.time() -% start < soc.timebase_hz) {}
     if (!stay_rcp) dev.clearMode();
     console.out.print("[rcp] reboot, stay in rcp: {}\n", .{stay_rcp}) catch {};
-    reset.reboot();
+    reset.reboot(.warm);
 }

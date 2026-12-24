@@ -323,6 +323,43 @@ pub const restart_vector: ?usize = if (has_dt) blk: {
     break :blk @intCast(r.base);
 } else null;
 
+/// The Harbor power controller, from the `harbor,power-controller` node.
+pub const PowerController = struct {
+    base: usize,
+    /// The RESET value that starts a reboot.
+    reset_value: u32,
+    warm: bool,
+    cold: bool,
+    /// The SLP_TYP of the soft off state. Null when the block has no s5.
+    soft_off: ?u32,
+};
+
+pub const power_controller: ?PowerController = if (has_dt) blk: {
+    @setEvalBranchQuota(8_000_000);
+    const dtb = @embedFile("soc_dtb");
+    const id = "harbor,power-controller";
+    const r = dt_reg.first(dtb, id) orelse break :blk null;
+    const s5 = dt_reg.propStringIndex(dtb, id, "sleep-states", "s5");
+    break :blk .{
+        .base = @intCast(r.base),
+        .reset_value = dt_reg.propU32(dtb, id, "reset-value") orelse 0xA5,
+        .warm = dt_reg.propStringIndex(dtb, id, "reboot-levels", "warm") != null,
+        .cold = dt_reg.propStringIndex(dtb, id, "reboot-levels", "cold") != null,
+        .soft_off = if (s5) |i|
+            dt_reg.propCell(dtb, id, "sleep-types", i) orelse
+                @compileError("the sleep-types of the " ++ id ++ " node have no s5 value")
+        else
+            null,
+    };
+} else null;
+
+/// The Harbor reset controller. Null when the tree has none.
+pub const reset_controller_base: ?usize = if (has_dt) blk: {
+    @setEvalBranchQuota(8_000_000);
+    const r = dt_reg.first(@embedFile("soc_dtb"), "harbor,reset-controller") orelse break :blk null;
+    break :blk @intCast(r.base);
+} else null;
+
 /// One pin of a Harbor GPIO block, from a `gpios` property.
 pub const Pin = struct {
     /// The register block of the GPIO.

@@ -27,6 +27,8 @@ clock rate from `clock-frequency` where it needs one.
 | SPI master | `harbor,spi`, `midstall,harbor-spi` | SPI base for an SD card |
 | Display | `harbor,display` | register base, fixed framebuffer |
 | RCP | `river,ctrl-proto` | register base for the status page and the RCP server |
+| Power controller | `harbor,power-controller` | reboot, soft off, reset cause. See [Reset and power](#reset-and-power) |
+| Reset controller | `harbor,reset-controller` | reset cause |
 
 An SD/MMC host with `bus-width = <1>` runs its card at 1 bit. Other values and
 no property give 4 bits. A card that refuses the change to 4 bits stays at 1 bit.
@@ -129,14 +131,33 @@ of each block.
 
 ## Reset and power
 
-Weir reads the `syscon-reboot` and `syscon-poweroff` nodes. Each has an `offset` and a `value`. The registers are in the node that the
+A reboot uses the first device of this list that the tree has:
+
+1. The `harbor,power-controller` node, when its `reboot-levels` has `warm` or
+   `cold`.
+2. The `syscon-reboot` node.
+3. The first `reg` address of the `harbor,maskrom` node. A hart starts there
+   after a reset.
+
+A shutdown uses the power controller when its `sleep-states` has `s5`. Weir
+writes the `s5` value of `sleep-types` to SLEEP_CONTROL. Without `s5`, Weir uses
+the `syscon-poweroff` node. Without either, the harts stop. See
+[sbi.md](sbi.md#system-reset).
+
+For the power controller, Weir writes `reset-value` to the RESET register. The
+default is 0xA5. Weir writes REBOOT_MODE first when `reboot-levels` has `cold`.
+
+The `syscon-reboot` and `syscon-poweroff` nodes each have an `offset` and a `value`. The registers are in the node that the
 `regmap` phandle names. Without a `regmap`, they are in the parent node. Weir
 writes the value as a 32-bit word to the register at that offset. Weir does not use the `mask`
-property.
+property. The `harbor,reset-controller` node has a `syscon-reboot` child of
+this type.
 
-A tree without these nodes is correct for a board with no such device. Then
-Weir uses the first `reg` address of the `harbor,maskrom` node as the address
-where a hart starts after a reset. See [sbi.md](sbi.md#system-reset).
+At boot, Weir prints the cause of the last reset from RESET_CAUSE of the power
+controller, or else from STATUS of the `harbor,reset-controller` node. Weir does
+not clear the register.
+
+A tree without these nodes is correct for a board with no such device.
 
 ## Netboot modem
 

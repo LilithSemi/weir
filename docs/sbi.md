@@ -88,14 +88,15 @@ The `seal` operation applies the store rules for the time after
 ## System reset
 
 `system_reset` accepts the types shutdown (0), cold reboot (1) and warm reboot
-(2). The two reboot types do the same thing. Another type gives
-`SBI_ERR_INVALID_PARAM`. The legacy `shutdown` call does a shutdown. The EFI
+(2). Another type gives `SBI_ERR_INVALID_PARAM`. The legacy `shutdown` call does a shutdown. The EFI
 `ResetSystem` service makes this call.
 
 Weir prints the type and the reason of each call, for example
 `[weir] srst: type=cold reason=0`, and sends the line before the reset.
 
-Weir uses the reset device of the device tree when the tree has one. See
+Weir uses the reset devices of the device tree. A cold reboot on a power
+controller with no cold reboot level is a warm reboot, and Weir prints a line
+about it. The two reboot types are the same on the other devices. See
 [device-tree.md](device-tree.md#reset-and-power).
 
 For a reboot on a board with no reset device, Weir starts each hart again at the

@@ -22,6 +22,7 @@ const rt_selftest = @import("uefi/rt_selftest.zig");
 const build_options = @import("build_options");
 const cpu = @import("arch/riscv/cpu.zig");
 const clint = @import("arch/riscv/clint.zig");
+const reset = @import("sbi/reset.zig");
 const soc = @import("soc");
 const update_serial = @import("update/serial.zig");
 const update_uart = @import("update/uart.zig");
@@ -70,6 +71,7 @@ pub fn boot(hartid: usize, dtb: usize) void {
     console.init();
     console.out.writeAll(banner) catch {};
     console.out.print("[weir] boot hart {d}, dtb @ {x}\n", .{ hartid, dtb_addr }) catch {};
+    reset.printCause();
     if (config.dtb != null) console.out.writeAll(
         "[fdt] using the build-embedded device tree\n",
     ) catch {};

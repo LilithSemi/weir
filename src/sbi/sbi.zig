@@ -256,5 +256,5 @@ fn srst(fid: usize, args: [6]usize) Ret {
     };
     console.out.print("[weir] srst: type={s} reason={d}\n", .{ name, args[1] }) catch {};
     if (args[0] == srst_shutdown) reset.shutdown();
-    reset.reboot();
+    reset.reboot(if (args[0] == srst_cold_reboot) .cold else .warm);
 }
