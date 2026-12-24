@@ -29,6 +29,7 @@ const AppBuild = struct {
     elf2efi: *std.Build.Step.Compile,
     target: std.Build.ResolvedTarget,
     uefi: *std.Build.Module,
+    start: *std.Build.Module,
 
     /// Builds the app at `root` and gives its PE file.
     fn efi(app: AppBuild, b: *std.Build, name: []const u8, root: std.Build.LazyPath) std.Build.LazyPath {
@@ -38,7 +39,10 @@ const AppBuild = struct {
                 .root_source_file = root,
                 .target = app.target,
                 .optimize = .ReleaseSmall,
-                .imports = &.{.{ .name = "uefi", .module = app.uefi }},
+                .imports = &.{
+                    .{ .name = "uefi", .module = app.uefi },
+                    .{ .name = "start", .module = app.start },
+                },
             }),
         });
         exe.pie = true;
@@ -228,6 +232,11 @@ pub fn build(b: *std.Build) void {
             .target = app_target,
             .optimize = .ReleaseSmall,
         }).module("uefi"),
+        .start = b.createModule(.{
+            .root_source_file = b.path("apps/common/start.zig"),
+            .target = app_target,
+            .optimize = .ReleaseSmall,
+        }),
     };
     {
         for (app_names) |name| {
@@ -376,6 +385,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
     const pure_tests = [_][]const u8{
+        "apps/common/devpath.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",

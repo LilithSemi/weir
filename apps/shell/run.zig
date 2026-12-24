@@ -8,6 +8,7 @@ const line_mod = @import("line.zig");
 const parse = @import("parse.zig");
 const path = @import("path.zig");
 const shell_mod = @import("shell.zig");
+const start_image = @import("start");
 const text = @import("text.zig");
 
 const Shell = shell_mod.Shell;
@@ -18,20 +19,9 @@ const apps_dir = std.unicode.utf8ToUtf16LeStringLiteral("\\EFI\\apps\\");
 const startup = std.unicode.utf8ToUtf16LeStringLiteral("\\startup.nsh");
 const max_script = 8192;
 
-/// The layout of `efi.protocol.ShellParameters`. The std type cannot hold
-/// null file handles, and the shell gives the app none.
-pub const ShellParameters = extern struct {
-    argv: [*]const [*:0]const u16,
-    argc: usize,
-    stdin: ?efi.FileHandle,
-    stdout: ?efi.FileHandle,
-    stderr: ?efi.FileHandle,
-
-    pub const guid align(8) = efi.protocol.ShellParameters.guid;
-};
+pub const ShellParameters = start_image.ShellParameters;
 
 // One app runs at a time, so these buffers are not on the stack.
-var device_path: [1024]u8 align(8) = undefined;
 var args: [1024 + parse.max_args]u16 = undefined;
 var argv: [parse.max_args][*:0]const u16 = undefined;
 var options: [line_mod.max_line:0]u16 = undefined;
@@ -80,16 +70,9 @@ fn exists(sh: *Shell, t: *const Target) bool {
 /// Gives the status of the app, or an error when the app does not start.
 fn start(sh: *Shell, t: *const Target, line: []const u16, words: []const []const u16) !Status {
     if (line.len > options.len) return error.BufferTooSmall;
-    const dp = try filePath(sh, t);
-    const child = try sh.bs.loadImage(false, efi.handle, .{ .device_path = dp });
-    defer _ = sh.bs.unloadImage(child) catch .success;
-
-    const li = (try sh.bs.handleProtocol(efi.protocol.LoadedImage, child)) orelse return error.LoadError;
+    const dp = try start_image.filePath(sh.bs, sh.maps[t.map].handle, t.text());
     @memcpy(options[0..line.len], line);
     options[line.len] = 0;
-    li.load_options = @ptrCast(&options);
-    li.load_options_size = @intCast((line.len + 1) * 2);
-
     var used: usize = 0;
     for (words, 0..) |w, i| {
         @memcpy(args[used..][0..w.len], w);
@@ -97,7 +80,6 @@ fn start(sh: *Shell, t: *const Target, line: []const u16, words: []const []const
         argv[i] = args[used .. used + w.len :0].ptr;
         used += w.len + 1;
     }
-    // UnloadImage frees the handle with this protocol on it.
     var params: ShellParameters = .{
         .argv = &argv,
         .argc = words.len,
@@ -105,39 +87,9 @@ fn start(sh: *Shell, t: *const Target, line: []const u16, words: []const []const
         .stdout = null,
         .stderr = null,
     };
-    _ = try sh.bs.installProtocolInterface(child, &params);
-
-    var data_size: usize = 0;
-    var data: ?[*]u16 = null;
-    const status = sh.bs._startImage(child, &data_size, @ptrCast(&data));
-    sh.bs.uninstallProtocolInterface(child, &params) catch {};
-    if (data_size != 0) if (data) |d| sh.bs.freePool(@ptrCast(@alignCast(d))) catch {};
-    return status;
-}
-
-/// The device path of the volume of `t` with a file path node for `t`.
-fn filePath(sh: *Shell, t: *const Target) error{BufferTooSmall}!*const efi.protocol.DevicePath {
-    const volume = (sh.bs.handleProtocol(efi.protocol.DevicePath, sh.maps[t.map].handle) catch null) orelse
-        return error.BufferTooSmall;
-    const src: [*]const u8 = @ptrCast(volume);
-    var len: usize = 0;
-    while (src[len] != 0x7f) {
-        const node_len = std.mem.readInt(u16, src[len + 2 ..][0..2], .little);
-        if (node_len < 4 or len + node_len > device_path.len / 2) return error.BufferTooSmall;
-        len += node_len;
-    }
-    @memcpy(device_path[0..len], src[0..len]);
-    const name = t.text();
-    const file_len = 4 + (name.len + 1) * 2;
-    if (len + file_len + 4 > device_path.len) return error.BufferTooSmall;
-    device_path[len] = 0x04;
-    device_path[len + 1] = 0x04;
-    std.mem.writeInt(u16, device_path[len + 2 ..][0..2], @intCast(file_len), .little);
-    for (name, 0..) |unit, i| std.mem.writeInt(u16, device_path[len + 4 + 2 * i ..][0..2], unit, .little);
-    std.mem.writeInt(u16, device_path[len + 4 + 2 * name.len ..][0..2], 0, .little);
-    len += file_len;
-    @memcpy(device_path[len..][0..4], &[_]u8{ 0x7f, 0xff, 0x04, 0x00 });
-    return @ptrCast(&device_path);
+    // The options with their terminator.
+    const option_bytes = @as([*]const u8, @ptrCast(&options))[0 .. (line.len + 1) * 2];
+    return start_image.run(sh.bs, dp, .{ .load_options = option_bytes, .params = &params });
 }
 
 /// Runs `\startup.nsh` of the shell volume, then the one on the first other
