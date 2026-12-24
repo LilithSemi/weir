@@ -110,6 +110,7 @@ fn start(sh: *Shell, t: *const Target, line: []const u16, words: []const []const
     var data_size: usize = 0;
     var data: ?[*]u16 = null;
     const status = sh.bs._startImage(child, &data_size, @ptrCast(&data));
+    sh.bs.uninstallProtocolInterface(child, &params) catch {};
     if (data_size != 0) if (data) |d| sh.bs.freePool(@ptrCast(@alignCast(d))) catch {};
     return status;
 }

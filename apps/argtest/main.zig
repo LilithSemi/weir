@@ -53,6 +53,7 @@ fn number(arg: []const u16) usize {
 
 fn mode(out: *std.Io.Writer, bs: *efi.tables.BootServices, arg: []const u16) efi.Status {
     if (eqlAscii(arg, "locate")) return locate(out, bs);
+    if (eqlAscii(arg, "uninstall")) return uninstall(out, bs);
     return @fromBackingInt(@intCast(number(arg)));
 }
 
@@ -119,4 +120,31 @@ fn printBootCurrent(out: *std.Io.Writer) void {
         return;
     }
     out.print("argtest: BootCurrent {x:0>4}\n", .{std.mem.readInt(u16, &buf, .little)}) catch {};
+}
+
+const TestProtocol = extern struct {
+    value: u32,
+
+    pub const guid align(8) = efi.Guid{
+        .time_low = 0x57495254,
+        .time_mid = 0x4152,
+        .time_high_and_version = 0x4754,
+        .clock_seq_high_and_reserved = 0x45,
+        .clock_seq_low = 0x53,
+        .node = .{ 0x54, 0x00, 0x00, 0x00, 0x00, 0x01 },
+    };
+};
+
+/// A protocol that the app installs and uninstalls leaves no handle.
+fn uninstall(out: *std.Io.Writer, bs: *efi.tables.BootServices) efi.Status {
+    var proto: TestProtocol = .{ .value = 1 };
+    const h = bs.installProtocolInterface(null, &proto) catch return .aborted;
+    bs.uninstallProtocolInterface(h, &proto) catch |err| {
+        out.print("argtest: uninstall failed, {t}\n", .{err}) catch {};
+        return .aborted;
+    };
+    const left = bs.locateHandleBuffer(.{ .by_protocol = &TestProtocol.guid }) catch null;
+    out.print("argtest: uninstall left {d} handles\n", .{if (left) |l| l.len else 0}) catch {};
+    if (left) |l| bs.freePool(@ptrCast(@alignCast(l.ptr))) catch {};
+    return .success;
 }

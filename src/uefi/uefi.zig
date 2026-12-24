@@ -394,7 +394,7 @@ fn installProtocolInterface(
     interface: *anyopaque,
 ) callconv(.c) usize {
     _ = itype;
-    const existing: ?*handledb.Handle = if (handle.*) |hp| @ptrCast(@alignCast(hp)) else null;
+    const existing: ?*handledb.Handle = if (handle.*) |hp| handledb.fromAddress(@intFromPtr(hp)) orelse return invalid_parameter else null;
     const h = handledb.install(existing, guid, interface) orelse
         return @backingInt(Status.out_of_resources);
     handle.* = @ptrCast(h);
@@ -411,11 +411,53 @@ fn installMultipleProtocolInterfaces(handle: *?*anyopaque, ...) callconv(.c) usi
     while (true) {
         const guid = @cVaArg(&va, ?*const uefi.Guid) orelse break;
         const interface = @cVaArg(&va, *anyopaque);
-        const existing: ?*handledb.Handle = if (handle.*) |hp| @ptrCast(@alignCast(hp)) else null;
+        const existing: ?*handledb.Handle = if (handle.*) |hp| handledb.fromAddress(@intFromPtr(hp)) orelse return invalid_parameter else null;
         const h = handledb.install(existing, guid, interface) orelse
             return @backingInt(Status.out_of_resources);
         handle.* = @ptrCast(h);
     }
+    return ok;
+}
+
+/// A handle with no protocol left is gone, as UEFI says. The handles of the
+/// images stay until UnloadImage.
+fn dropIfEmpty(h: *handledb.Handle) void {
+    if (h == image_handle or loaded_images.find(h) != null) return;
+    if (handledb.protocols(h).?.len == 0) handledb.destroy(h);
+}
+
+/// UninstallProtocolInterface: remove a protocol that an app installed.
+fn uninstallProtocolInterface(handle: ?*anyopaque, guid: ?*const uefi.Guid, interface: ?*anyopaque) callconv(.c) usize {
+    const h = handledb.fromAddress(@intFromPtr(handle orelse return invalid_parameter)) orelse return invalid_parameter;
+    const g = guid orelse return invalid_parameter;
+    if (!handledb.uninstall(h, g, interface orelse return not_found)) return not_found;
+    dropIfEmpty(h);
+    return ok;
+}
+
+const Pair = struct { guid: *const uefi.Guid, interface: *anyopaque };
+
+/// UninstallMultipleProtocolInterfaces: remove a null-terminated list of
+/// (guid, interface) pairs. It removes all of them or none.
+fn uninstallMultipleProtocolInterfaces(handle: ?*anyopaque, ...) callconv(.c) usize {
+    var va = @cVaStart();
+    defer @cVaEnd(&va);
+    const h = handledb.fromAddress(@intFromPtr(handle orelse return invalid_parameter)) orelse return invalid_parameter;
+    var pairs: [handledb.max_protocols]Pair = undefined;
+    var n: usize = 0;
+    while (@cVaArg(&va, ?*const uefi.Guid)) |guid| {
+        const interface = @cVaArg(&va, ?*anyopaque) orelse return invalid_parameter;
+        if (n == pairs.len) return invalid_parameter;
+        pairs[n] = .{ .guid = guid, .interface = interface };
+        n += 1;
+    }
+    for (pairs[0..n], 0..) |p, i| {
+        if (!handledb.has(h, p.guid, p.interface)) return invalid_parameter;
+        // A pair that comes twice can not be removed twice.
+        for (pairs[0..i]) |q| if (q.interface == p.interface and guidEql(q.guid, p.guid)) return invalid_parameter;
+    }
+    for (pairs[0..n]) |p| _ = handledb.uninstall(h, p.guid, p.interface);
+    dropIfEmpty(h);
     return ok;
 }
 
@@ -1464,6 +1506,8 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         ._protocolsPerHandle = &protocolsPerHandle,
         ._installProtocolInterface = &installProtocolInterface,
         ._installMultipleProtocolInterfaces = &installMultipleProtocolInterfaces,
+        ._uninstallProtocolInterface = &uninstallProtocolInterface,
+        ._uninstallMultipleProtocolInterfaces = &uninstallMultipleProtocolInterfaces,
         ._loadImage = &loadImage,
         ._startImage = &startImage,
         ._unloadImage = &unloadImage,

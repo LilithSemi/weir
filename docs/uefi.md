@@ -213,9 +213,13 @@ boot or runtime driver stays in memory, and `UnloadImage` gives
 `EFI_UNSUPPORTED` for it. A handle that is not a loaded image gives
 `EFI_INVALID_PARAMETER` for `StartImage`, `Exit` and `UnloadImage`.
 
+`UninstallProtocolInterface` and `UninstallMultipleProtocolInterfaces` remove
+what an app installed. A handle with no protocol left is gone. The handle of a
+loaded image stays until `UnloadImage`.
+
 ## Not yet implemented
 
 Weir does not yet provide an RNG protocol, Secure Boot,
-`RegisterProtocolNotify`, `UninstallProtocolInterface`, or a network protocol
+`RegisterProtocolNotify`, or a network protocol
 for apps. The RCP network stack is for RCP only. A boot service that is not
 there returns `EFI_UNSUPPORTED`.

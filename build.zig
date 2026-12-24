@@ -407,6 +407,7 @@ pub fn build(b: *std.Build) void {
         "src/smbios/table.zig",
         "src/uefi/devpath.zig",
         "src/uefi/framebuffer_place.zig",
+        "src/uefi/handledb.zig",
         "src/uefi/images.zig",
         "src/uefi/page_alloc.zig",
         "src/uefi/timer.zig",

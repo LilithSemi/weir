@@ -138,6 +138,29 @@ pub fn allHandles(buf: []*Handle) usize {
     return n;
 }
 
+pub const max_protocols = MAX_PROTOCOLS;
+
+/// True when `h` carries `interface` for `guid`.
+pub fn has(h: *Handle, guid: *const uefi.Guid, interface: *anyopaque) bool {
+    if (!isValid(h)) return false;
+    for (h.protocols[0..h.count]) |p| {
+        if (std.mem.eql(u8, &p.guid, guidBytes(guid)) and p.interface == interface) return true;
+    }
+    return false;
+}
+
+/// Remove `interface` for `guid` from `h`. False when `h` does not carry it.
+pub fn uninstall(h: *Handle, guid: *const uefi.Guid, interface: *anyopaque) bool {
+    if (!isValid(h)) return false;
+    for (h.protocols[0..h.count], 0..) |p, i| {
+        if (!std.mem.eql(u8, &p.guid, guidBytes(guid)) or p.interface != interface) continue;
+        std.mem.copyForwards(ProtocolEntry, h.protocols[i .. h.count - 1], h.protocols[i + 1 .. h.count]);
+        h.count -= 1;
+        return true;
+    }
+    return false;
+}
+
 /// The protocols on `handle`, or null for a handle that is not valid.
 pub fn protocols(handle: *Handle) ?[]const ProtocolEntry {
     if (!isValid(handle)) return null;
@@ -152,4 +175,30 @@ pub fn fromAddress(addr: usize) ?*Handle {
     if ((addr - base) % @sizeOf(Handle) != 0) return null;
     const h: *Handle = @ptrFromInt(addr);
     return if (h.used) h else null;
+}
+
+const testing = std.testing;
+const guid_a = uefi.Guid{ .time_low = 1, .time_mid = 0, .time_high_and_version = 0, .clock_seq_high_and_reserved = 0, .clock_seq_low = 0, .node = @splat(0) };
+const guid_b = uefi.Guid{ .time_low = 2, .time_mid = 0, .time_high_and_version = 0, .clock_seq_high_and_reserved = 0, .clock_seq_low = 0, .node = @splat(0) };
+
+test "an uninstalled protocol is gone and the others stay" {
+    reset();
+    var a: u32 = 1;
+    var b: u32 = 2;
+    const h = install(null, &guid_a, &a).?;
+    _ = install(h, &guid_b, &b).?;
+    try testing.expect(uninstall(h, &guid_a, &a));
+    try testing.expectEqual(@as(?*anyopaque, null), handleProtocol(h, &guid_a));
+    try testing.expectEqual(@as(?*anyopaque, &b), handleProtocol(h, &guid_b));
+    try testing.expectEqual(@as(usize, 1), protocols(h).?.len);
+}
+
+test "an uninstall with another interface fails" {
+    reset();
+    var a: u32 = 1;
+    var b: u32 = 2;
+    const h = install(null, &guid_a, &a).?;
+    try testing.expect(!uninstall(h, &guid_a, &b));
+    try testing.expect(has(h, &guid_a, &a));
+    try testing.expect(!has(h, &guid_b, &a));
 }
