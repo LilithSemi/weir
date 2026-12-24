@@ -1,0 +1,34 @@
+# The Weir Shell reads commands from the console. The apps volume is fs0.
+timeout 60
+expect Weir Shell
+expect fs0:\>
+send map
+expect fs0   WEIR
+send ls fs0:\EFI\apps
+expect shell.efi
+send cat fs0:\missing.txt
+expect cat: not_found
+send help
+expect map    list the volumes, fsN and blkN
+expect cd     change the directory, or show it
+expect ls     list a directory
+expect cat    print files
+expect echo   print the arguments
+expect set    list, set or remove (-d) variables
+expect help   list the commands
+expect exit   leave the shell with the last error
+send cd EFI
+expect fs0:\EFI>
+send cd ..\EFI\.\apps
+expect fs0:\EFI\apps>
+send set name two words
+send echo %name% done
+expect two words done
+send set -d name
+send set -d name
+expect set: not_found
+send nosuchcmd
+expect nosuchcmd: not_found
+send exit
+expect [boot] the image returned status 800000000000000e
+expect [weir] no bootable payload found

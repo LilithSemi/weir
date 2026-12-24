@@ -6,6 +6,8 @@
 //!   expect <text>   wait until the output has the text since the last match
 //!   send <text>     write the text and a carriage return
 //!   byte <hex>      write one byte, such as 1b for ESC
+//!   sendUntil <hex> <text>
+//!                   write the byte again every 10 ms until the text arrives
 //!   timeout <s>     set the timeout of the next expect, the default is 30
 //! A line that starts with `#` is a comment.
 //!
@@ -18,6 +20,8 @@ const Io = std.Io;
 const default_timeout_s: i64 = 30;
 const output_limit = 4 * 1024 * 1024;
 const tail_len = 2048;
+const retry_ms = 10;
+const reason_timeout = "timeout waiting for";
 
 const Failure = struct {
     reason: []const u8,
@@ -121,9 +125,43 @@ fn runScript(
                 failure.* = .{ .reason = "cannot write to qemu", .expected = line };
                 return;
             };
+        } else if (std.mem.startsWith(u8, line, "sendUntil ")) {
+            const rest = line["sendUntil ".len..];
+            const space = std.mem.indexOfScalar(u8, rest, ' ') orelse {
+                failure.* = .{ .reason = "bad sendUntil line", .expected = line };
+                return;
+            };
+            const byte = std.fmt.parseInt(u8, rest[0..space], 16) catch {
+                failure.* = .{ .reason = "bad sendUntil line", .expected = line };
+                return;
+            };
+            const text = rest[space + 1 ..];
+            const deadline: Io.Timeout = (Io.Timeout{ .duration = .{
+                .raw = .fromSeconds(timeout_s),
+                .clock = .awake,
+            } }).toDeadline(io);
+            timeout_s = default_timeout_s;
+            while (true) {
+                stdin.writeStreamingAll(io, &.{byte}) catch {
+                    failure.* = .{ .reason = "cannot write to qemu", .expected = line };
+                    return;
+                };
+                const result = expect(io, multi, &matched, text, .{ .duration = .{
+                    .raw = .fromMilliseconds(retry_ms),
+                    .clock = .awake,
+                } });
+                if (result == null) break;
+                if (!std.mem.eql(u8, result.?, reason_timeout) or deadline.deadline.durationFromNow(io).raw.nanoseconds <= 0) {
+                    failure.* = .{ .reason = result.?, .expected = text };
+                    return;
+                }
+            }
         } else if (std.mem.startsWith(u8, line, "expect ")) {
             const text = line["expect ".len..];
-            const result = expect(io, multi, &matched, text, timeout_s);
+            const result = expect(io, multi, &matched, text, .{ .duration = .{
+                .raw = .fromSeconds(timeout_s),
+                .clock = .awake,
+            } });
             timeout_s = default_timeout_s;
             if (result) |reason| {
                 failure.* = .{ .reason = reason, .expected = text };
@@ -142,12 +180,9 @@ fn expect(
     multi: *Io.File.MultiReader,
     matched: *usize,
     text: []const u8,
-    timeout_s: i64,
+    timeout: Io.Timeout,
 ) ?[]const u8 {
-    const deadline: Io.Timeout = (Io.Timeout{ .duration = .{
-        .raw = .fromSeconds(timeout_s),
-        .clock = .awake,
-    } }).toDeadline(io);
+    const deadline = timeout.toDeadline(io);
     const reader = multi.reader(0);
     var from = matched.*;
     while (true) {
@@ -161,7 +196,7 @@ fn expect(
         // byte less than the text length.
         from = @max(matched.*, out.len -| (text.len -| 1));
         multi.fill(1, deadline) catch |err| switch (err) {
-            error.Timeout => return "timeout waiting for",
+            error.Timeout => return reason_timeout,
             error.EndOfStream => return "qemu exited while waiting for",
             else => return "cannot read qemu output while waiting for",
         };

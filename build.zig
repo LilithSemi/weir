@@ -342,8 +342,11 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
     const pure_tests = [_][]const u8{
+        "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",
+        "apps/shell/path.zig",
+        "apps/shell/text.zig",
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
         "src/apps/format.zig",
@@ -557,7 +560,7 @@ pub fn build(b: *std.Build) void {
             const on_return_bin = std.mem.eql(u8, name, "return.script");
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = for ([_][]const u8{ "boot.script", "esc.script", "other_key.script", "return.script" }) |s| {
+            const needs_apps = for ([_][]const u8{ "boot.script", "esc.script", "other_key.script", "return.script", "shell.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {

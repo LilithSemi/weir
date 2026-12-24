@@ -128,6 +128,27 @@ pub const Line = struct {
     }
 };
 
+/// Maps a console key to a line key. Returns null for a key the editor does
+/// not use. The scan codes are the ones of the UEFI Simple Text Input protocol.
+pub fn keyFromInput(scan: u16, unicode: u16) ?Key {
+    if (unicode == 0) {
+        return switch (scan) {
+            0x01 => .up,
+            0x02 => .down,
+            0x03 => .right,
+            0x04 => .left,
+            else => null,
+        };
+    }
+    return switch (unicode) {
+        0x03 => .ctrl_c,
+        0x08, 0x7f => .backspace,
+        '\r' => .enter,
+        0x20...0x7e, 0xa0...0xffff => .{ .char = unicode },
+        else => null,
+    };
+}
+
 const testing = std.testing;
 
 /// A screen of one row. It follows the calls like a terminal does.
@@ -295,4 +316,23 @@ test "ctrl c gives an empty line" {
     try testing.expectEqual(@as(usize, 0), line.len);
     try testing.expectEqual(@as(usize, 0), line.cursor);
     try testing.expectEqual(@as(usize, 0), line.count);
+}
+
+test "keyFromInput maps arrows, edit keys and text" {
+    try testing.expectEqual(Key.up, keyFromInput(0x01, 0).?);
+    try testing.expectEqual(Key.down, keyFromInput(0x02, 0).?);
+    try testing.expectEqual(Key.right, keyFromInput(0x03, 0).?);
+    try testing.expectEqual(Key.left, keyFromInput(0x04, 0).?);
+    try testing.expectEqual(Key.backspace, keyFromInput(0, 0x08).?);
+    try testing.expectEqual(Key.backspace, keyFromInput(0, 0x7f).?);
+    try testing.expectEqual(Key.enter, keyFromInput(0, '\r').?);
+    try testing.expectEqual(Key.ctrl_c, keyFromInput(0, 0x03).?);
+    try testing.expectEqual(@as(u16, 'q'), keyFromInput(0, 'q').?.char);
+}
+
+test "keyFromInput drops keys the editor does not use" {
+    try testing.expectEqual(@as(?Key, null), keyFromInput(0x17, 0));
+    try testing.expectEqual(@as(?Key, null), keyFromInput(0x08, 0));
+    try testing.expectEqual(@as(?Key, null), keyFromInput(0, 0x1b));
+    try testing.expectEqual(@as(?Key, null), keyFromInput(0, '\t'));
 }
