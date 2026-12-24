@@ -1029,14 +1029,31 @@ var wait_key_event: *Event = undefined; // zippy:ignore unsafe_undefined
 var key_buf: [8]u8 = undefined;
 var key_len: usize = 0;
 
-/// Pull every waiting UART byte into the FIFO, up to its capacity. Non-blocking.
-// Console input is disabled during the UEFI phase. A floating or noisy UART RX
-// line otherwise delivers phantom bytes that a boot manager (systemd-boot) reads
-// as keystrokes, which cancel its auto-boot countdown and leave the machine
-// parked at the menu forever. The OS reads the UART directly after handoff, so
-// its own console still works. To restore interactive menus, drain real key
-// bytes here again (and fix the RX line's idle state).
-fn fillKeys() void {}
+// Console input is off by default during the UEFI phase. A floating or noisy
+// UART RX line otherwise delivers phantom bytes that a boot manager
+// (systemd-boot) reads as keystrokes, which cancel its auto-boot countdown and
+// leave the machine parked at the menu forever. The OS reads the UART directly
+// after handoff, so its own console still works. Weir turns input on with
+// setKeyInput before it starts an app that reads keys, such as a shell.
+var key_input = false;
+
+pub fn setKeyInput(on: bool) void {
+    key_input = on;
+}
+
+/// Pull every waiting UART byte into the FIFO, up to its capacity, while key
+/// input is on. Non-blocking.
+fn fillKeys() void {
+    if (!key_input) return;
+    key_len += console.readInto(key_buf[key_len..]);
+}
+
+/// True when a key byte waits. It reads at most one UART byte, also with key
+/// input off, and keeps it in the FIFO for ReadKeyStroke.
+pub fn keyWaiting() bool {
+    if (key_len == 0) key_len = console.readInto(key_buf[0..1]);
+    return key_len > 0;
+}
 
 /// Drop the first `n` bytes of the FIFO once a key consumes them.
 fn dropKeys(n: usize) void {
