@@ -1,0 +1,16 @@
+# The Weir Shell sees a FAT disk with no partition table after the apps
+# volume. The volume carries the Block I/O of the disk, so no blk map comes.
+timeout 60
+expect [boot] Weir Shell: 1 block devices, 1 FAT volumes
+expect fs0:\>
+send map
+expect fs0   WEIR
+expect fs1
+send cat fs1:\HELLO.TXT
+expect hello from a disk
+send fs1:
+expect fs1:\>
+send ls
+expect HELLO.TXT
+send exit
+expect [boot] the image returned

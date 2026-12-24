@@ -23,6 +23,7 @@ const Handle = struct {
     // proto MUST be the first field: a *File aliases a *Handle. alloc() sets it.
     proto: File = undefined, // zippy:ignore unsafe_undefined
     used: bool = false,
+    volume: usize = 0,
     is_dir: bool = false,
     loc: fat.Loc = .{ .root16 = false, .cluster = 0 }, // a directory's own location
     cluster: u32 = 0, // a file's start cluster
@@ -34,10 +35,50 @@ const Handle = struct {
 };
 
 var handles: [MAX_OPEN]Handle = undefined;
-// install() fills sfs before the app opens a volume.
-var sfs: SimpleFileSystem = undefined; // zippy:ignore unsafe_undefined
-var dev_path: [66]u8 = undefined; // disk_base(20) + HardDrive(42) + End(4)
-var mounted = false;
+
+const Volume = struct {
+    sfs: SimpleFileSystem,
+    part: block.Partition,
+    handle: *handledb.Handle,
+    dev_path: [66]u8, // disk_base(20) + HardDrive(42) + End(4)
+};
+
+/// A volume sits on a handle, so the handles bound the volumes.
+const max_volumes = handledb.max_handles;
+// install() fills a volume before the app opens it.
+var volumes: [max_volumes]Volume = undefined; // zippy:ignore unsafe_undefined
+var volume_count: usize = 0;
+/// The FAT driver holds one volume at a time. This is its index.
+var mounted: ?usize = null;
+
+fn use(volume: usize) bool {
+    if (mounted == volume) return true;
+    mounted = null;
+    if (fat.mount(volumes[volume].part) == null) return false;
+    mounted = volume;
+    return true;
+}
+
+/// Mounts the volume on `handle` for a read that does not come through the
+/// protocol. A handle with no volume keeps the mounted one.
+fn select(handle: ?*handledb.Handle) bool {
+    for (volumes[0..volume_count], 0..) |*v, i| {
+        if (v.handle == handle) return use(i);
+    }
+    return true;
+}
+
+/// The size of the file at `path` on the volume of `handle`.
+pub fn fileSize(handle: ?*handledb.Handle, path: []const u8) ?u32 {
+    if (!select(handle)) return null;
+    return fat.fileSize(path);
+}
+
+/// Reads the file at `path` on the volume of `handle` into `buf`.
+pub fn readFile(handle: ?*handledb.Handle, path: []const u8, buf: []u8) ?usize {
+    if (!select(handle)) return null;
+    return fat.readFile(path, buf);
+}
 
 // EFI_DEVICE_PATH_PROTOCOL 09576e91-6d3f-11d2-8e39-00a0c969723b
 const DEVICE_PATH_GUID = uefi.Guid{
@@ -78,8 +119,11 @@ fn alloc() ?*Handle {
 }
 
 fn openVolume(self: *const SimpleFileSystem, out: **File) callconv(.c) usize {
-    _ = self;
+    const v: *const Volume = @fieldParentPtr("sfs", self);
+    const volume = (@intFromPtr(v) - @intFromPtr(&volumes)) / @sizeOf(Volume);
+    if (!use(volume)) return @backingInt(Status.device_error);
     const h = alloc() orelse return @backingInt(Status.out_of_resources);
+    h.volume = volume;
     h.is_dir = true;
     h.loc = fat.rootLoc();
     h.name[0] = '\\';
@@ -102,6 +146,7 @@ fn fileOpen(
     _ = attr;
     const h: *Handle = @ptrCast(self);
     if (!h.is_dir) return @backingInt(Status.not_found);
+    if (!use(h.volume)) return @backingInt(Status.device_error);
 
     // Start at root for an absolute path, else at this directory.
     var loc = h.loc;
@@ -138,6 +183,7 @@ fn fileOpen(
     }
 
     const nh = alloc() orelse return @backingInt(Status.out_of_resources);
+    nh.volume = h.volume;
     if (!resolved) {
         // Opened the directory itself (e.g. trailing separators).
         nh.is_dir = true;
@@ -170,6 +216,7 @@ fn fileDelete(self: *File) callconv(.c) usize {
 
 fn fileRead(self: *File, buffer_size: *usize, buffer: [*]u8) callconv(.c) usize {
     const h: *Handle = @ptrCast(self);
+    if (!use(h.volume)) return @backingInt(Status.device_error);
     if (h.is_dir) {
         var ent: fat.DirEnt = .{};
         if (!fat.enumerate(h.loc, @intCast(h.position), &ent)) {
@@ -278,14 +325,26 @@ fn addProtocol(handle: *handledb.Handle, guid: *const uefi.Guid, iface: *anyopaq
 
 /// Mount FAT on `part` and install Simple File System + a Device Path on
 /// `handle`. The Hard Drive device path node lets a bootloader match its boot
-/// device to this volume.
-pub fn install(handle: *handledb.Handle, part: block.Partition) bool {
+/// device to this volume. `disk` is the device path of the disk that holds it.
+pub fn install(handle: *handledb.Handle, part: block.Partition, disk: [20]u8) bool {
+    if (volume_count == volumes.len) return false;
+    // A mount changes the FAT state, also when the install fails later.
+    mounted = null;
     if (fat.mount(part) == null) return false;
-    for (&handles) |*h| h.used = false;
-    sfs = .{ .revision = 0x00010000, ._open_volume = @ptrFromInt(@intFromPtr(&openVolume)) };
+    if (volume_count == 0) {
+        for (&handles) |*h| h.used = false;
+    }
+    const v = &volumes[volume_count];
+    v.* = .{
+        .sfs = .{ .revision = 0x00010000, ._open_volume = @ptrFromInt(@intFromPtr(&openVolume)) },
+        .part = part,
+        .handle = handle,
+        .dev_path = undefined,
+    };
 
     // <disk base>/HardDrive(part)/End so it matches the disk handle's prefix.
-    @memcpy(dev_path[0..20], &blockio.disk_base);
+    const dev_path = &v.dev_path;
+    @memcpy(dev_path[0..20], &disk);
     dev_path[20] = 0x04; // Media
     dev_path[21] = 0x01; // Hard Drive
     std.mem.writeInt(u16, dev_path[22..24], 42, .little);
@@ -299,9 +358,111 @@ pub fn install(handle: *handledb.Handle, part: block.Partition) bool {
     dev_path[63] = 0xff;
     std.mem.writeInt(u16, dev_path[64..66], 4, .little);
 
-    mounted = true;
-    addProtocol(handle, &DEVICE_PATH_GUID, @ptrCast(&dev_path));
-    blockio.installPartition(handle, part); // a complete volume: Block I/O too
-    addProtocol(handle, &SimpleFileSystem.guid, @ptrCast(&sfs));
+    // A complete volume has Block I/O too.
+    if (!blockio.installPartition(handle, part)) return false;
+    mounted = volume_count;
+    volume_count += 1;
+    addProtocol(handle, &DEVICE_PATH_GUID, @ptrCast(dev_path));
+    addProtocol(handle, &SimpleFileSystem.guid, @ptrCast(&v.sfs));
     return true;
+}
+
+/// Drops every volume. The handles that held them must be gone.
+pub fn reset() void {
+    volume_count = 0;
+    mounted = null;
+}
+
+const testing = std.testing;
+const test_sectors = 64;
+const test_eoc: u32 = 0x0fff_ffff;
+
+/// A FAT32 volume in RAM: root at cluster 2, FILE.BIN in clusters 3 to 6.
+/// Cluster N is LBA N. A data byte is `seed + lba * 7 + offset`.
+const TestDisk = struct {
+    sectors: [test_sectors][512]u8 = @splat(@splat(0)),
+    dev: block.Device = undefined,
+
+    fn read(ctx: ?*anyopaque, lba: u64, count: u32, dst: [*]u8) bool {
+        const self: *TestDisk = @ptrCast(@alignCast(ctx.?));
+        if (lba + count > test_sectors) return false;
+        for (0..count) |i| @memcpy(dst[i * 512 ..][0..512], &self.sectors[@intCast(lba + i)]);
+        return true;
+    }
+
+    fn format(self: *TestDisk, seed: u8, size: u32) block.Partition {
+        const bpb = &self.sectors[0];
+        std.mem.writeInt(u16, bpb[11..13], 512, .little);
+        bpb[13] = 1; // sectors per cluster
+        std.mem.writeInt(u16, bpb[14..16], 1, .little); // reserved sectors
+        bpb[16] = 1; // FAT count
+        std.mem.writeInt(u32, bpb[32..36], test_sectors, .little);
+        std.mem.writeInt(u32, bpb[36..40], 1, .little); // FAT size
+        std.mem.writeInt(u32, bpb[44..48], 2, .little); // root cluster
+        const table = &self.sectors[1];
+        std.mem.writeInt(u32, table[8..12], test_eoc, .little);
+        for (3..7) |c| {
+            const next: u32 = if (c == 6) test_eoc else @intCast(c + 1);
+            std.mem.writeInt(u32, table[c * 4 ..][0..4], next, .little);
+            for (&self.sectors[c], 0..) |*b, j| b.* = expected(seed, c, j);
+        }
+        const ent = self.sectors[2][0..32];
+        @memcpy(ent[0..11], "FILE    BIN");
+        ent[11] = 0x20;
+        std.mem.writeInt(u16, ent[26..28], 3, .little);
+        std.mem.writeInt(u32, ent[28..32], size, .little);
+        self.dev = .{ .ctx = self, .block_size = 512, .num_blocks = test_sectors, .read_blocks = read };
+        return .{ .dev = &self.dev, .base_lba = 0, .num_blocks = test_sectors };
+    }
+
+    fn expected(seed: u8, lba: usize, offset: usize) u8 {
+        return @truncate(seed +% lba *% 7 +% offset);
+    }
+};
+
+fn testOpen(handle: *handledb.Handle) !*File {
+    const iface = handledb.handleProtocol(handle, &SimpleFileSystem.guid) orelse return error.NoProtocol;
+    var root: *File = undefined;
+    try testing.expectEqual(ok, openVolume(@ptrCast(@alignCast(iface)), &root));
+    var file: *File = undefined;
+    try testing.expectEqual(ok, fileOpen(root, &file, std.unicode.utf8ToUtf16LeStringLiteral("FILE.BIN"), 1, 0));
+    try testing.expectEqual(ok, fileClose(root));
+    return file;
+}
+
+test "reads on two FAT volumes interleave and each gets its own bytes" {
+    handledb.reset();
+    blockio.reset();
+    reset();
+    var disk_a: TestDisk = .{};
+    var disk_b: TestDisk = .{};
+    const part_a = disk_a.format(0x11, 2048);
+    const part_b = disk_b.format(0x5a, 1500);
+    const ha = handledb.create().?;
+    const hb = handledb.create().?;
+    try testing.expect(install(ha, part_a, blockio.disk_base));
+    try testing.expect(install(hb, part_b, blockio.disk_base));
+
+    const fa = try testOpen(ha);
+    const fb = try testOpen(hb);
+    const seeds = [2]u8{ 0x11, 0x5a };
+    const files = [2]*File{ fa, fb };
+    for (0..4) |chunk| {
+        for (files, seeds) |f, seed| {
+            var buf: [512]u8 = undefined;
+            var size: usize = buf.len;
+            try testing.expectEqual(ok, fileRead(f, &size, &buf));
+            const want: usize = if (seed == 0x5a and chunk == 2) 1500 - 1024 else if (seed == 0x5a and chunk == 3) 0 else 512;
+            try testing.expectEqual(want, size);
+            for (buf[0..size], 0..) |b, j| try testing.expectEqual(TestDisk.expected(seed, 3 + chunk, j), b);
+        }
+    }
+
+    // The last mount is volume B. A read for A must mount A first.
+    try testing.expectEqual(@as(?u32, 2048), fileSize(ha, "\\FILE.BIN"));
+    try testing.expectEqual(@as(?u32, 1500), fileSize(hb, "\\FILE.BIN"));
+    try testing.expectEqual(@as(?u32, 2048), fileSize(ha, "\\FILE.BIN"));
+    var whole: [2048]u8 = undefined;
+    try testing.expectEqual(@as(?usize, 1500), readFile(hb, "\\FILE.BIN", &whole));
+    try testing.expectEqual(TestDisk.expected(0x5a, 5, 1499 - 1024), whole[1499]);
 }

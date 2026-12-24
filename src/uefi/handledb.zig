@@ -9,6 +9,7 @@ const std = @import("std");
 const uefi = std.os.uefi;
 
 const MAX_HANDLES = 32;
+pub const max_handles = MAX_HANDLES;
 const MAX_PROTOCOLS = 8;
 
 const ProtocolEntry = struct {

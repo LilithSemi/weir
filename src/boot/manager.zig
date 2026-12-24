@@ -138,6 +138,7 @@ pub fn loadShell() ?pe.Loaded {
         return null;
     };
     uefi.setVolumeReader(apps, appvol.read);
+    publishDisks();
     var bytes: []const u8 = &.{};
     if (!appvol.read(shell_path, &bytes)) {
         console.out.writeAll("[boot] the apps volume has no " ++ shell_path ++ "\n") catch {};
@@ -154,6 +155,33 @@ pub fn loadShell() ?pe.Loaded {
     return loaded;
 }
 
+/// Publish the block devices and their FAT volumes for the Weir Shell, after
+/// the apps volume, so that the apps volume stays fs0. A volume is the one
+/// that the boot entries use: the ESP, else the first GPT partition, else the
+/// whole disk. A whole disk volume gets no second Block I/O for the disk.
+fn publishDisks() void {
+    if (!storage.init()) return;
+    var disks: usize = 0;
+    var volumes: usize = 0;
+    for (storage.devices()) |*sd| {
+        const path = blockio.diskPath(@backingInt(sd.kind), sd.base);
+        const esp = gpt.findEsp(&sd.dev);
+        const part = esp orelse block.Partition{ .dev = &sd.dev, .base_lba = 0, .num_blocks = sd.dev.num_blocks };
+        const has_volume = if (handledb.create()) |h| blk: {
+            if (simplefs.install(h, part, path)) break :blk true;
+            handledb.destroy(h);
+            break :blk false;
+        } else false;
+        if (has_volume) volumes += 1;
+        if (has_volume and esp == null) {
+            disks += 1;
+        } else if (blockio.installDisk(&sd.dev, path) != null) {
+            disks += 1;
+        }
+    }
+    console.out.print("[boot] Weir Shell: {d} block devices, {d} FAT volumes\n", .{ disks, volumes }) catch {};
+}
+
 /// Name the disk in the device path after the real boot media (controller kind
 /// and MMIO base), so the ESP handle carries a distinct path a boot loader can
 /// match. Then publish the ESP via Simple File System so the loaded image reads
@@ -168,7 +196,7 @@ fn publish(sd: storage.Device, part: block.Partition) void {
     }
     blockio.setBootMedia(@backingInt(sd.kind), sd.base);
     if (handledb.create()) |h| {
-        if (simplefs.install(h, part)) {
+        if (simplefs.install(h, part, blockio.disk_base)) {
             uefi.setBootDevice(h);
             console.out.writeAll("[boot] ESP published via Simple File System\n") catch {};
         }

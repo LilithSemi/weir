@@ -1,0 +1,17 @@
+# The Weir Shell sees a GPT disk as blk0 and its FAT ESP as fs1. An app on
+# the ESP runs from the shell.
+timeout 60
+expect [boot] Weir Shell: 1 block devices, 1 FAT volumes
+expect fs0:\>
+send map
+expect fs0   WEIR
+expect fs1
+expect blk0  8192 blocks of 512 bytes
+send cat fs1:\HELLO.TXT
+expect hello from a disk
+send fs1:\ARGTEST.EFI 5
+expect argc=2
+send echo lasterror=%lasterror%
+expect lasterror=0x5
+send exit
+expect [boot] the image returned

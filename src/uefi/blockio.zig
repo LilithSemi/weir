@@ -55,8 +55,15 @@ pub var disk_base = [20]u8{
 /// Keeps a Hardware/Vendor node, so a bootloader's direct-boot detection (which
 /// looks for a Media vendor or firmware-volume node) still treats it as a disk.
 pub fn setBootMedia(kind: u8, base: u64) void {
-    disk_base[8] = kind;
-    std.mem.writeInt(u64, disk_base[12..20], base, .little);
+    disk_base = diskPath(kind, base);
+}
+
+/// The vendor node of the disk at `base` that `kind` drives.
+pub fn diskPath(kind: u8, base: u64) [20]u8 {
+    var path = disk_base;
+    path[8] = kind;
+    std.mem.writeInt(u64, path[12..20], base, .little);
+    return path;
 }
 
 fn resetDev(self: *BlockIo, extended: bool) callconv(.c) usize {
@@ -140,40 +147,44 @@ pub fn install() ?*handledb.Handle {
     return h;
 }
 
-// installPartition() fills these before any EFI caller reads them.
-var part_media: Media = undefined; // zippy:ignore unsafe_undefined
-var part_proto: BlockIo = undefined; // zippy:ignore unsafe_undefined
-var part_dev: block.Partition = undefined; // zippy:ignore unsafe_undefined
+/// A Block I/O over a range of blocks: a whole disk or one volume.
+const View = struct {
+    proto: BlockIo,
+    media: Media,
+    part: block.Partition,
+    path: [24]u8,
+};
 
-fn partReset(self: *BlockIo, extended: bool) callconv(.c) usize {
-    _ = self;
-    _ = extended;
-    return ok;
-}
+/// A view sits on a handle, so the handles bound the views.
+const max_views = handledb.max_handles;
+// addView() fills a view before any EFI caller reads it.
+var views: [max_views]View = undefined; // zippy:ignore unsafe_undefined
+var view_count: usize = 0;
 
-fn partRead(
+fn viewRead(
     self: *BlockIo,
     media_id: u32,
     lba: u64,
     buffer_size: usize,
     buf: [*]u8,
 ) callconv(.c) usize {
-    _ = self;
     _ = media_id;
-    const bs = part_dev.dev.block_size;
+    const v: *View = @fieldParentPtr("proto", self);
+    const bs = v.part.dev.block_size;
     if (buffer_size % bs != 0) return @backingInt(Status.bad_buffer_size);
-    const count: u32 = @intCast(buffer_size / bs);
-    if (!part_dev.readBlocks(lba, count, buf[0..buffer_size])) {
+    const count = std.math.cast(u32, buffer_size / bs) orelse return @backingInt(Status.bad_buffer_size);
+    if (!v.part.readBlocks(lba, count, buf[0..buffer_size])) {
         return @backingInt(Status.device_error);
     }
     return ok;
 }
 
-/// Install a logical-partition Block I/O on `handle` (reads partition-relative
-/// blocks), so the handle is a complete volume a bootloader can match and read.
-pub fn installPartition(handle: *handledb.Handle, part: block.Partition) void {
-    part_dev = part;
-    part_media = .{
+fn addView(part: block.Partition) ?*View {
+    if (view_count == views.len) return null;
+    const v = &views[view_count];
+    view_count += 1;
+    v.part = part;
+    v.media = .{
         .media_id = 0,
         .removable_media = false,
         .media_present = true,
@@ -190,13 +201,42 @@ pub fn installPartition(handle: *handledb.Handle, part: block.Partition) void {
         .logical_blocks_per_physical_block = 1,
         .optimal_transfer_length_granularity = 0,
     };
-    part_proto = .{
+    v.proto = .{
         .revision = 1,
-        .media = &part_media,
-        ._reset = @ptrFromInt(@intFromPtr(&partReset)),
-        ._read_blocks = @ptrFromInt(@intFromPtr(&partRead)),
+        .media = &v.media,
+        ._reset = @ptrFromInt(@intFromPtr(&resetDev)),
+        ._read_blocks = @ptrFromInt(@intFromPtr(&viewRead)),
         ._write_blocks = @ptrFromInt(@intFromPtr(&writeBlocks)),
         ._flush_blocks = @ptrFromInt(@intFromPtr(&flushBlocks)),
     };
-    addProtocol(handle, &BlockIo.guid, @ptrCast(&part_proto));
+    return v;
+}
+
+/// Install a logical-partition Block I/O on `handle` (reads partition-relative
+/// blocks), so the handle is a complete volume a bootloader can match and read.
+/// Returns false when no view is free.
+pub fn installPartition(handle: *handledb.Handle, part: block.Partition) bool {
+    const v = addView(part) orelse return false;
+    addProtocol(handle, &BlockIo.guid, @ptrCast(&v.proto));
+    return true;
+}
+
+/// Install Block I/O and a device path of `path` for the whole of `dev` on a
+/// new handle. Returns null when no view or handle is free.
+pub fn installDisk(dev_ptr: *const block.Device, path: [20]u8) ?*handledb.Handle {
+    const v = addView(.{ .dev = dev_ptr, .base_lba = 0, .num_blocks = dev_ptr.num_blocks }) orelse return null;
+    const handle = handledb.install(null, &BlockIo.guid, @ptrCast(&v.proto)) orelse {
+        // The view is the last one, so this gives it back.
+        view_count -= 1;
+        return null;
+    };
+    @memcpy(v.path[0..20], &path);
+    @memcpy(v.path[20..24], &[_]u8{ 0x7f, 0xff, 0x04, 0x00 });
+    addProtocol(handle, &DEVICE_PATH_GUID, @ptrCast(&v.path));
+    return handle;
+}
+
+/// Frees every view. The handles that held them must be gone.
+pub fn reset() void {
+    view_count = 0;
 }

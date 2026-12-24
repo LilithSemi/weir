@@ -457,6 +457,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = appvol_test_mod })).step);
+    const simplefs_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/simplefs_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    simplefs_test_mod.addImport("conduit", conduit_host);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = simplefs_test_mod })).step);
     const copy_mem_test_mod = b.createModule(.{
         .root_source_file = b.path("src/uefi/copy_mem.zig"),
         .target = b.graph.host,
@@ -572,6 +579,31 @@ pub fn build(b: *std.Build) void {
     }
     const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps);
 
+    // disk.script and gpt.script: a FAT disk with no partition table, and a
+    // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
+    // Weir finds a virtio disk only through a device tree, such as the one
+    // that `qemu-system-riscv64 -machine virt,dumpdtb=` writes.
+    const disk_tools = for ([_][]const u8{ "mformat", "mcopy", "sfdisk", "truncate" }) |tool| {
+        if (b.findProgram(.{ .names = &.{tool} }) == null) break false;
+    } else true;
+    const fat_disk = b.addSystemCommand(&.{ "sh", "-c", "mformat -C -f 1440 -v WEIRDISK -i \"$0\" :: && mcopy -i \"$0\" \"$1\" ::/HELLO.TXT" });
+    const fat_img = fat_disk.addOutputFileArg("fat.img");
+    fat_disk.addFileArg(b.path("test/qemu/hello.txt"));
+    const gpt_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v GPTESP :: && mcopy -i \"$0@@1M\" \"$1\" ::/HELLO.TXT && " ++
+            "mcopy -i \"$0@@1M\" \"$2\" ::/ARGTEST.EFI",
+    });
+    const gpt_img = gpt_disk.addOutputFileArg("gpt.img");
+    gpt_disk.addFileArg(b.path("test/qemu/hello.txt"));
+    gpt_disk.addFileArg(argtest_efi);
+    const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
+        .{ .name = "disk.script", .image = fat_img },
+        .{ .name = "gpt.script", .image = gpt_img },
+    };
+
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
             std.debug.panic("cannot open test/qemu: {t}", .{err});
@@ -597,9 +629,15 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, name, "zurl.script") and zurl_efi == null) {
                 continue;
             }
+            const disk: ?std.Build.LazyPath = for (disk_scripts) |d| {
+                if (std.mem.eql(u8, name, d.name)) break d.image;
+            } else null;
+            if (disk != null and !(disk_tools and dtb_path != null)) {
+                continue;
+            }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "esc.script", "other_key.script", "return.script", "shell.script", "zurl.script" }) |s| {
+            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "return.script", "shell.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
@@ -609,6 +647,11 @@ pub fn build(b: *std.Build) void {
             run_script.addArg("qemu-system-riscv64");
             run_script.addFileArg(firmware.getOutput());
             run_script.addFileArg(b.path(b.fmt("test/qemu/{s}", .{name})));
+            if (disk) |img| {
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
+            }
             qemu_test_step.dependOn(&run_script.step);
         }
     }

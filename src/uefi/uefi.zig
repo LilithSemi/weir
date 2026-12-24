@@ -15,10 +15,10 @@ const var_store = @import("../var/store.zig");
 const rt = @import("rt.zig");
 const handledb = @import("handledb.zig");
 const blockio = @import("blockio.zig");
+const simplefs = @import("simplefs.zig");
 const initrd = @import("initrd.zig");
 const page_alloc = @import("page_alloc.zig");
 const pe = @import("../loader/pe.zig");
-const fat = @import("../fs/fat.zig");
 const soc = @import("soc");
 const smbios = @import("../smbios/smbios.zig");
 const display = @import("display.zig");
@@ -881,7 +881,7 @@ var reader_volume: ?*handledb.Handle = null;
 var volume_reader: ?VolumeReader = null;
 
 /// LoadImage reads a path on the volume of `handle` through `read`. The other
-/// paths go to the mounted FAT volume.
+/// paths go to the FAT volume that the path names.
 pub fn setVolumeReader(handle: *handledb.Handle, read: VolumeReader) void {
     reader_volume = handle;
     volume_reader = read;
@@ -956,12 +956,12 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
             if (!volume_reader.?(path, &bytes)) return not_found;
             break :blk bytes;
         }
-        const fsize = fat.fileSize(path) orelse return not_found;
+        const fsize = simplefs.fileSize(s.volume, path) orelse return not_found;
         const ssize = wholePages(fsize) orelse return @backingInt(Status.out_of_resources);
         const sbase = pages.alloc(ssize, 4096, pages.end, boot_data_tag) orelse return @backingInt(Status.out_of_resources);
         scratch = .{ .start = sbase, .end = sbase + ssize };
         const sbuf = @as([*]u8, @ptrFromInt(sbase))[0..fsize];
-        const got = fat.readFile(path, sbuf) orelse return @backingInt(Status.device_error);
+        const got = simplefs.readFile(s.volume, path, sbuf) orelse return @backingInt(Status.device_error);
         if (got != fsize) return @backingInt(Status.device_error);
         break :blk sbuf;
     };
@@ -1385,6 +1385,8 @@ fn addProtocol(handle: ?*handledb.Handle, guid: *const uefi.Guid, iface: *anyopa
 /// options and the key input. The next prepare builds the tables again.
 pub fn reset() void {
     handledb.reset();
+    blockio.reset();
+    simplefs.reset();
     appvol.reset();
     initrd.reset();
     display.reset();
