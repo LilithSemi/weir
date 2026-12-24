@@ -12,10 +12,6 @@
             .url = "git+https://git.lilithsemi.com/LilithSemi/dtree#63fe0a7292ca2df829bc3d66d86291416c657cd7",
             .hash = "dtree-0.1.0-76to8F7kAAD-G7jPybrgZuWwvRQV8SmMXQilS86JCIpA",
         },
-        .riverctl = .{
-            .path = "../river/packages/riverctl",
-            .lazy = true,
-        },
         .uefi = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/uefi.zig#78bea1eeef6c674c04010c30338f4165bfb2042d",
             .hash = "uefi-0.1.0-1okz4Ww1AQD_5solPdscCUVSN1e1LNwK0ihZxPBsVxIT",

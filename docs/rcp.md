@@ -10,8 +10,10 @@ which a River bitstream built with `debug-jtag:rcp=true` has.
 zig build -Drcp -Ddtb=board.dtb
 ```
 
-`-Drcp` needs the River checkout next to Weir (`../river`), for the frame codec
-in `packages/riverctl`. Without the option, Weir does not include the server.
+The frame codec is `src/rcp/proto.zig`. It is a copy of the River codec in
+`packages/riverctl`, and `src/rcp/proto_vectors.zig` holds the frames that both
+copies must encode and decode the same way. Without the option, Weir does not
+include the server.
 Do not use the option for a secure boot build, because the server writes any
 block that the host asks for.
 

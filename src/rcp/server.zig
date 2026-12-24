@@ -2,7 +2,7 @@
 //! `rxByte() ?u8`, `txFree() u32`, `txByte(u8)` and `info() proto.Info`.
 
 const std = @import("std");
-const proto = @import("rcp_proto");
+const proto = @import("proto.zig");
 const conduit = @import("conduit");
 
 const Block = conduit.device.Block;
@@ -13,15 +13,7 @@ pub const block_size = 512;
 /// The most blocks that one BLK_READ reply holds.
 pub const max_read_blocks = 64 * 1024 / block_size;
 
-pub const ErrCode = enum(u16) {
-    bad_request = 1,
-    bad_length = 2,
-    no_device = 3,
-    io = 4,
-    too_large = 5,
-    out_of_range = 6,
-    not_a_request = 7,
-};
+pub const ErrCode = proto.ErrCode;
 
 pub const Action = union(enum) {
     none,
@@ -114,6 +106,7 @@ pub fn Server(comptime Transport: type) type {
                     action.* = .{ .reboot = req };
                     break :blk .{ .ok = "" };
                 },
+                .net_up, .hello, .blk_stream => .{ .err = .{ .code = .not_open, .msg = "no network" } },
                 .ok, .err => .{ .err = .{ .code = .not_a_request, .msg = "not a req" } },
             };
         }
@@ -363,7 +356,7 @@ test "REBOOT replies, then asks the caller for the reset" {
     test_fake.rx = request(.reboot, 9, "\x01");
     test_fake.rx_at = 0;
     const action = test_server.poll();
-    try testing.expect(action.reboot.stay_rcp);
+    try testing.expectEqual(proto.Reboot.Mode.stay_rcp, action.reboot.mode);
     test_reply.reset();
     var reply: ?proto.Frame = null;
     for (test_fake.tx[0..test_fake.tx_len]) |byte| {

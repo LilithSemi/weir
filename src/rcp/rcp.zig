@@ -3,7 +3,7 @@
 
 const conduit = @import("conduit");
 const soc = @import("soc");
-const proto = @import("rcp_proto");
+const proto = @import("proto.zig");
 const console = @import("../console/console.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const reset = @import("../sbi/reset.zig");
@@ -57,7 +57,7 @@ pub fn run(dev: ctrl_proto.Device) noreturn {
     while (true) {
         switch (srv.poll()) {
             .none => {},
-            .reboot => |r| reboot(dev, r.stay_rcp),
+            .reboot => |r| reboot(dev, r.mode),
         }
         const len = srv.partial();
         if (len != last_len) {
@@ -71,11 +71,12 @@ pub fn run(dev: ctrl_proto.Device) noreturn {
     }
 }
 
-fn reboot(dev: ctrl_proto.Device, stay_rcp: bool) noreturn {
+fn reboot(dev: ctrl_proto.Device, mode: proto.Reboot.Mode) noreturn {
     // Give the host time to read the reply before the reset.
     const start = clint.time();
     while (dev.txFree() < ctrl_proto.fifo_depth and clint.time() -% start < soc.timebase_hz) {}
-    if (!stay_rcp) dev.clearMode();
-    console.out.print("[rcp] reboot, stay in rcp: {}\n", .{stay_rcp}) catch {};
+    // Weir has no shell yet, so the shell mode reboots as normal.
+    if (mode != .stay_rcp) dev.clearMode();
+    console.out.print("[rcp] reboot, mode {s}\n", .{@tagName(mode)}) catch {};
     reset.reboot(.warm);
 }
