@@ -476,6 +476,41 @@ pub fn build(b: *std.Build) void {
     const qemu_step = b.step("qemu", "Boot Weir under qemu-system-riscv64 -machine virt");
     qemu_step.dependOn(&run.step);
 
+    // `zig build qemu-test` runs every test/qemu/*.script against the default
+    // build on QEMU's console. It is not part of `zig build test`.
+    const qemu_console = b.addExecutable(.{
+        .name = "qemu_console",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/qemu_console.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const qemu_test_step = b.step("qemu-test", "Run the console scripts in test/qemu under QEMU");
+    {
+        var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
+            std.debug.panic("cannot open test/qemu: {t}", .{err});
+        defer script_dir.close(b.graph.io);
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = script_dir.iterate();
+        while (it.next(b.graph.io) catch |err| std.debug.panic("cannot list test/qemu: {t}", .{err})) |entry| {
+            if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".script"))
+                names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lessThan(_: void, a: []const u8, c: []const u8) bool {
+                return std.mem.lessThan(u8, a, c);
+            }
+        }.lessThan);
+        for (names.items) |name| {
+            const run_script = b.addRunArtifact(qemu_console);
+            run_script.addArg("qemu-system-riscv64");
+            run_script.addFileArg(bin.getOutput());
+            run_script.addFileArg(b.path(b.fmt("test/qemu/{s}", .{name})));
+            qemu_test_step.dependOn(&run_script.step);
+        }
+    }
+
     // First-stage boot loader: a separate tiny image that runs from SRAM/flash
     // at reset, brings up DRAM, and loads the main firmware into it. Hardware
     // addresses come from the SoC device tree (the shared soc module, comptime);

@@ -1,0 +1,4 @@
+# Boot with no disk. The firmware prints its banner and halts.
+timeout 60
+expect RISC-V firmware
+expect [weir] no bootable payload found
