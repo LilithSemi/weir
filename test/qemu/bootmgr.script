@@ -1,0 +1,30 @@
+# F12 at boot starts the Weir Boot Manager. It lists the active options, and
+# Enter boots the selected one in place. The list comes back when the image
+# returns, and ESC goes back to the boot order of the firmware.
+timeout 120
+expect fs0:\>
+send vartest set Boot0001 7 010000004c004f006e006500000004012a00010000000008000000000000de17000000000000443322116655887799aabbccddeeff00020204041e005c0041005200470054004500530054002e0045004600490000007fff04006f006e006500
+expect fs0:\>
+send vartest set Boot0002 7 010000004c00540077006f00000004012a00010000000008000000000000de17000000000000443322116655887799aabbccddeeff00020204041e005c0041005200470054004500530054002e0045004600490000007fff0400740077006f00
+expect fs0:\>
+send vartest set BootOrder 7 01000200
+expect fs0:\>
+send reset -c
+sendUntil 1b5b32347e [boot] F12 is waiting, the boot manager goes first
+expect Weir Boot Manager
+expect > One
+expect   Two
+expect   Weir Shell
+byte 1b
+byte 5b
+byte 42
+expect > Two
+byte 0d
+expect argtest: load options two
+expect bootmgr: the image returned success
+expect Weir Boot Manager
+byte 1b
+expect [boot] the image returned
+expect [boot] Boot0001: One, \ARGTEST.EFI
+expect argtest: load options one
+expect fs0:\>

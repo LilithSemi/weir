@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const efi = std.os.uefi;
-const devpath = @import("devpath.zig");
+pub const devpath = @import("devpath.zig");
 
 const BootServices = efi.tables.BootServices;
 

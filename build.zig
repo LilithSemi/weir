@@ -30,6 +30,7 @@ const AppBuild = struct {
     target: std.Build.ResolvedTarget,
     uefi: *std.Build.Module,
     start: *std.Build.Module,
+    load_option: *std.Build.Module,
 
     /// Builds the app at `root` and gives its PE file.
     fn efi(app: AppBuild, b: *std.Build, name: []const u8, root: std.Build.LazyPath) std.Build.LazyPath {
@@ -42,6 +43,7 @@ const AppBuild = struct {
                 .imports = &.{
                     .{ .name = "uefi", .module = app.uefi },
                     .{ .name = "start", .module = app.start },
+                    .{ .name = "load_option", .module = app.load_option },
                 },
             }),
         });
@@ -237,6 +239,11 @@ pub fn build(b: *std.Build) void {
             .target = app_target,
             .optimize = .ReleaseSmall,
         }),
+        .load_option = b.createModule(.{
+            .root_source_file = b.path("src/boot/load_option.zig"),
+            .target = app_target,
+            .optimize = .ReleaseSmall,
+        }),
     };
     {
         for (app_names) |name| {
@@ -385,6 +392,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
     const pure_tests = [_][]const u8{
+        "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
@@ -653,9 +661,9 @@ pub fn build(b: *std.Build) void {
     vars_pack.addArg("EFI\\apps\\vartest.efi");
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
-    vars_pack.addFileArg(argtest_efi);
+    vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script" };
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|

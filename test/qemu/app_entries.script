@@ -1,6 +1,6 @@
 # The firmware writes a hidden app option for each boot app that the apps
-# volume has, and only once. BootNext can start it. In this test volume,
-# bootmgr.efi is argtest.
+# volume has, and only once. BootNext can start it. ESC in the boot manager
+# goes back to the boot order.
 timeout 120
 expect [boot] wrote Boot0000 for \EFI\apps\bootmgr.efi
 expect fs0:\>
@@ -12,5 +12,7 @@ send reset -c
 absent [boot] wrote Boot
 expect [boot] BootNext is Boot0000
 expect [boot] Boot0000: Weir Boot Manager, \EFI\apps\bootmgr.efi
-expect argtest: no load options
+expect Weir Boot Manager
+expect > Weir Shell
+byte 1b
 expect fs0:\>

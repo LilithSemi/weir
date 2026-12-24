@@ -1,6 +1,6 @@
 # Keys at boot. F2 starts setup, the Weir Shell while there is no setup app.
-# With a Timeout, Weir waits for a key. F12 starts the boot manager app, which
-# is argtest in this test volume. The tool sends a key again until Weir reports
+# With a Timeout, Weir waits for a key. F12 starts the boot manager app, and
+# ESC leaves it. The tool sends a key again until Weir reports
 # it, and a late byte may reach the shell, so the script cancels the line with
 # Ctrl-C.
 timeout 120
@@ -24,7 +24,8 @@ expect fs0:\>
 send reset -c
 sendUntil 1b5b32347e [boot] F12 is waiting, the boot manager goes first
 expect [boot] Weir Boot Manager: \EFI\apps\bootmgr.efi from the apps volume
-expect argtest: no load options
+expect Weir Boot Manager
+byte 1b
 expect fs0:\>
 byte 03
 expect fs0:\>
@@ -47,4 +48,5 @@ expect Key0001 attributes 0x7 data 00000040f09a21ad00000b000000
 send reset -c
 sendUntil 1b4f50 [boot] a key option is waiting, its boot option goes first
 expect [boot] Boot0000: Weir Boot Manager, \EFI\apps\bootmgr.efi
-expect argtest: no load options
+expect Weir Boot Manager
+byte 1b

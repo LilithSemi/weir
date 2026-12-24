@@ -66,6 +66,21 @@ or different, so the flash is not written at each boot. Weir does not add the
 options to `BootOrder`. They start from a key, from `BootNext` or from firmware
 setup, and they get console input.
 
+## The Weir Boot Manager
+
+`bootmgr.efi` lists the active `Boot####` options in `BootOrder` that are not
+hidden, by their description. Then it lists each file system that has
+`\EFI\BOOT\BOOTRISCV64.EFI`, and the Weir Shell. The up and down keys select an
+entry, Enter boots it and ESC goes back to the firmware, which goes on with its
+boot order. F12 at boot starts it.
+
+Before the boot manager boots an option, it sets `BootCurrent`, signals the
+`EFI_EVENT_GROUP_READY_TO_BOOT` event group, and gives the option data as the
+load options. It boots the entry in place with LoadImage and StartImage. For a
+short Hard Drive path, as `efibootmgr` writes it, it uses the volume that has
+the partition. When the entry returns, the list shows again. An OS loader that
+the boot manager starts gets console input.
+
 ## The shell
 
 At start, the shell runs `\startup.nsh` of the apps volume. Then it runs
