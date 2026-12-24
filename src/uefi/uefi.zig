@@ -1106,7 +1106,31 @@ const Event = struct {
     timer: timer.Timer = .{},
     /// The image that made the event, or null for the first image.
     owner: ?*images.Slot = null,
+    group: ?[16]u8 = null,
 };
+
+// True while a signal notify function runs. A notify that signals an event
+// then only marks it, so a notify that signals its own group can not recurse.
+var in_signal_notify = false;
+
+fn signalOne(e: *Event) void {
+    e.signaled = true;
+    if (in_signal_notify) return;
+    const f = e.notify_fn orelse return;
+    in_signal_notify = true;
+    defer in_signal_notify = false;
+    f(@ptrCast(e), e.notify_ctx);
+}
+
+/// Signals each event of the group `guid`. A notify function can close an
+/// event, so the walk checks each slot when it comes to it.
+pub fn signalGroup(guid: *const [16]u8) void {
+    for (&events) |*e| {
+        if (!e.used) continue;
+        const g = e.group orelse continue;
+        if (std.mem.eql(u8, &g, guid)) signalOne(e);
+    }
+}
 
 // True while a timer notify function runs. A notify that polls an event then
 // does not call notify functions again.
@@ -1242,8 +1266,10 @@ fn createEventEx( // zippy:ignore too_many_params UEFI CreateEventEx ABI is fixe
     group: ?*const anyopaque,
     out: *?*anyopaque,
 ) callconv(.c) usize {
-    _ = group; // event groups are not tracked: no grouped signalling is used
-    return createEvent(etype, notify_tpl, notify_fn, notify_ctx, out);
+    const status = createEvent(etype, notify_tpl, notify_fn, notify_ctx, out);
+    if (status != ok) return status;
+    if (group) |g| eventOf(out.*).?.group = @as(*const [16]u8, @ptrCast(g)).*;
+    return ok;
 }
 
 fn setTimer(event: ?*anyopaque, delay: u32, trigger_time: u64) callconv(.c) usize {
@@ -1301,8 +1327,9 @@ fn checkEvent(event: ?*anyopaque) callconv(.c) usize {
 
 fn signalEvent(event: ?*anyopaque) callconv(.c) usize {
     const e = eventOf(event) orelse return @backingInt(Status.invalid_parameter);
-    e.signaled = true;
-    if (e.notify_fn) |f| f(@ptrCast(e), e.notify_ctx);
+    if (e.group) |g| {
+        signalGroup(&g);
+    } else signalOne(e);
     return ok;
 }
 

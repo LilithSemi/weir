@@ -54,6 +54,7 @@ fn number(arg: []const u16) usize {
 fn mode(out: *std.Io.Writer, bs: *efi.tables.BootServices, arg: []const u16) efi.Status {
     if (eqlAscii(arg, "locate")) return locate(out, bs);
     if (eqlAscii(arg, "uninstall")) return uninstall(out, bs);
+    if (eqlAscii(arg, "ready")) return ready(out, bs);
     return @fromBackingInt(@intCast(number(arg)));
 }
 
@@ -146,5 +147,33 @@ fn uninstall(out: *std.Io.Writer, bs: *efi.tables.BootServices) efi.Status {
     const left = bs.locateHandleBuffer(.{ .by_protocol = &TestProtocol.guid }) catch null;
     out.print("argtest: uninstall left {d} handles\n", .{if (left) |l| l.len else 0}) catch {};
     if (left) |l| bs.freePool(@ptrCast(@alignCast(l.ptr))) catch {};
+    return .success;
+}
+
+const ready_to_boot = efi.Guid{
+    .time_low = 0x7ce88fb3,
+    .time_mid = 0x4bd7,
+    .time_high_and_version = 0x4679,
+    .clock_seq_high_and_reserved = 0x87,
+    .clock_seq_low = 0xa8,
+    .node = .{ 0xa8, 0xd8, 0xde, 0xe5, 0x0d, 0x2b },
+};
+
+var notified: usize = 0;
+
+fn countNotify(_: efi.Event, _: *anyopaque) callconv(efi.cc) void {
+    notified += 1;
+}
+
+/// A signal of one event of the ReadyToBoot group notifies each event of it.
+fn ready(out: *std.Io.Writer, bs: *efi.tables.BootServices) efi.Status {
+    var ctx: u8 = 0;
+    var events: [2]efi.Event = undefined;
+    for (&events) |*e| {
+        if (bs._createEventEx(0x200, 8, &countNotify, &ctx, &ready_to_boot, e) != .success) return .aborted;
+    }
+    defer for (events) |e| bs.closeEvent(e) catch {};
+    bs.signalEvent(events[0]) catch return .aborted;
+    out.print("argtest: ready to boot notified {d}\n", .{notified}) catch {};
     return .success;
 }

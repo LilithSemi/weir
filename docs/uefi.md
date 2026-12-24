@@ -208,6 +208,11 @@ Weir keeps exit data only with an error status. The data is pool memory, and
 the caller of `StartImage` frees it. An `Exit` from the first image that Weir
 starts does the same as a return from its entry.
 
+`CreateEventEx` keeps the event group. `SignalEvent` on an event of a group
+signals each event of the group. The Weir Boot Manager signals
+`EFI_EVENT_GROUP_READY_TO_BOOT` before it boots an option. Weir has no event of
+its own at the time it starts a first image, so it signals no group itself.
+
 `UnloadImage` frees an image that does not run, and closes its events. A started
 boot or runtime driver stays in memory, and `UnloadImage` gives
 `EFI_UNSUPPORTED` for it. A handle that is not a loaded image gives

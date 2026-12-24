@@ -7,5 +7,8 @@ expect fs0:\>
 send argtest uninstall
 expect argtest: uninstall left 0 handles
 expect fs0:\>
+send argtest ready
+expect argtest: ready to boot notified 2
+expect fs0:\>
 send exit
 expect [boot] the image returned
