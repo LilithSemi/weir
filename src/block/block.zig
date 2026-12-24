@@ -5,6 +5,7 @@
 //! consumers keep their `block.Device` type while the contract lives once, in
 //! conduit.
 
+const std = @import("std");
 const conduit = @import("conduit");
 
 pub const Device = conduit.device.Block;
@@ -26,7 +27,9 @@ pub const Partition = struct {
 
     /// Read `count` blocks relative to the partition start.
     pub fn readBlocks(self: *const Partition, lba: u64, count: u32, buf: []u8) bool {
-        if (lba + count > self.num_blocks) return false;
-        return self.dev.readBlocks(self.base_lba + lba, count, buf);
+        const end = std.math.add(u64, lba, count) catch return false;
+        if (end > self.num_blocks) return false;
+        const at = std.math.add(u64, self.base_lba, lba) catch return false;
+        return self.dev.readBlocks(at, count, buf);
     }
 };
