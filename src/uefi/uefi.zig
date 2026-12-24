@@ -1051,11 +1051,12 @@ fn unloadImage(image: uefi.Handle) callconv(.c) usize {
         .resident => return @backingInt(Status.unsupported),
         .free => {},
     }
-    // A notify function in the freed block must not run again.
+    // Close the events of the image, and the events whose notify function is
+    // in the freed block.
     for (&events) |*e| {
         if (!e.used or e == wait_key_event) continue;
-        const f = e.notify_fn orelse continue;
-        if (slot.holds(@intFromPtr(f))) e.used = false;
+        const f: ?usize = if (e.notify_fn) |n| @intFromPtr(n) else null;
+        if (slot.ownsEvent(e.owner, f)) e.used = false;
     }
     _ = pages.free(slot.block_start, slot.block_end - slot.block_start, .firmware);
     loaded_images.release(slot);
@@ -1084,6 +1085,8 @@ const Event = struct {
     notify_fn: ?EventNotify = null,
     notify_ctx: ?*anyopaque = null,
     timer: timer.Timer = .{},
+    /// The image that made the event, or null for the first image.
+    owner: ?*images.Slot = null,
 };
 
 // True while a timer notify function runs. A notify that polls an event then
@@ -1218,6 +1221,7 @@ fn createEvent(
     e.notify_signal = (etype & EVT_NOTIFY_SIGNAL) != 0;
     e.notify_fn = notify_fn;
     e.notify_ctx = notify_ctx;
+    e.owner = loaded_images.current;
     out.* = @ptrCast(e);
     return ok;
 }

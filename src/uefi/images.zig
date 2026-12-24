@@ -31,6 +31,13 @@ pub const Slot = struct {
     pub fn holds(s: *const Slot, addr: usize) bool {
         return addr >= s.block_start and addr < s.block_end;
     }
+
+    /// True when an event closes on the unload of `s`: `s` made the event, or
+    /// its notify function is in the block of `s`.
+    pub fn ownsEvent(s: *const Slot, owner: ?*const Slot, notify: ?usize) bool {
+        if (owner == s) return true;
+        return if (notify) |f| s.holds(f) else false;
+    }
 };
 
 pub const Unload = enum { free, running, resident };
@@ -216,4 +223,22 @@ test "a slot holds the addresses of its block only" {
     try testing.expect(s.holds(0x2fff));
     try testing.expect(!s.holds(0x3000));
     try testing.expect(!s.holds(0xfff));
+}
+
+test "an unload closes the events of its image and no others" {
+    var t: Table = .{};
+    const shell = t.claim().?;
+    const app = t.claim().?;
+    defer {
+        t.release(app);
+        t.release(shell);
+    }
+    app.block_start = 0x1000;
+    app.block_end = 0x3000;
+    // A plain timer event of the app has no notify function.
+    try testing.expect(app.ownsEvent(app, null));
+    try testing.expect(app.ownsEvent(shell, 0x2000));
+    try testing.expect(!app.ownsEvent(shell, null));
+    try testing.expect(!app.ownsEvent(null, 0x4000));
+    try testing.expect(!shell.ownsEvent(app, null));
 }
