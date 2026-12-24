@@ -8,6 +8,7 @@ const conduit = @import("conduit");
 const soc = @import("soc");
 const block = @import("../block/block.zig");
 const clint = @import("../arch/riscv/clint.zig");
+const console = @import("../console/console.zig");
 
 // One driver instance per native SD/MMC host. init() binds a slot before any
 // accessor reads it. bind() builds the full driver state, so zero-init would
@@ -36,7 +37,46 @@ fn nowUs() u64 {
 
 /// Present host `idx`'s card as a generic block device for the partition/FS layers.
 pub fn device(idx: usize) block.Device {
-    return devs[idx].block();
+    var dev = devs[idx].block();
+    dev.read_blocks = readReported;
+    return dev;
+}
+
+// The INT_STATUS bits of a Harbor SD host that explain a failed read.
+const int_bits = [_]struct { mask: u32, name: []const u8 }{
+    .{ .mask = 0x08, .name = "data-crc" },
+    .{ .mask = 0x10, .name = "cmd-timeout" },
+    .{ .mask = 0x40, .name = "rx-overrun" },
+    .{ .mask = 0x80, .name = "dma-error" },
+    .{ .mask = 0x100, .name = "data-timeout" },
+    .{ .mask = 0x200, .name = "resp-crc" },
+    .{ .mask = 0x400, .name = "resp-end" },
+    .{ .mask = 0x800, .name = "resp-index" },
+};
+
+// Weir does not retry a failed read. The caller gets the error.
+fn readReported(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]u8) bool {
+    const dev: *conduit.driver.harbor_sdio.HarborSdio = @ptrCast(@alignCast(ctx));
+    if (dev.block().read_blocks(ctx, lba, count, buf)) return true;
+    const out = console.out;
+    out.print("[weir] sd: read of {d} blocks at lba {d} failed, no retry", .{ count, lba }) catch {};
+    if (dev.read_fault) |f| {
+        out.print(": cmd{d} arg 0x{x} blocks {d} int_status 0x{x:0>3} status 0x{x} response {s} cmd12 {s}", .{
+            f.cmd,
+            f.card_addr,
+            f.blocks,
+            f.int_status,
+            f.status,
+            if (f.responded) "ok" else "bad",
+            if (f.stopped) "ok" else "bad",
+        }) catch {};
+        if (f.int_status & 0x02 == 0) out.writeAll(" no-data-done") catch {};
+        for (int_bits) |b| if (f.int_status & b.mask != 0) out.print(" {s}", .{b.name}) catch {};
+    } else {
+        out.writeAll(": before a command") catch {};
+    }
+    out.writeAll("\n") catch {};
+    return false;
 }
 
 pub fn cardPresent(idx: usize) bool {
