@@ -1,0 +1,76 @@
+# The Weir Shell runs startup.nsh, then EFI apps from the apps volume. An app
+# gets its words through ShellParameters, and its status is %lasterror%.
+timeout 120
+expect Weir Shell
+expect started
+expect fs0:\>
+send argtest a "b c"
+expect argc=3
+expect a
+expect b c
+expect fs0:\>
+send argtest 7
+expect argc=2
+expect fs0:\>
+send echo lasterror=%lasterror%
+expect lasterror=0x7
+send cat missing.txt
+expect cat: not_found
+send echo lasterror=%lasterror%
+expect lasterror=0x800000000000000e
+send startup.nsh
+expect startup.nsh: load_error
+send cd EFI\apps
+expect fs0:\EFI\apps>
+send argtest.efi 0x10
+expect argc=2
+expect fs0:\EFI\apps>
+send echo lasterror=%lasterror%
+expect lasterror=0x10
+send cd \
+expect fs0:\>
+send fs0:\EFI\apps\argtest 3
+expect argc=2
+expect fs0:\>
+send echo lasterror=%lasterror%
+expect lasterror=0x3
+send shell
+expect Weir Shell
+expect fs0:\>
+send exit
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send argtest 0
+expect argc=2
+expect fs0:\>
+send echo lasterror=%lasterror%
+expect lasterror=0x0
+send exit
+expect [boot] the image returned
+expect [weir] no bootable payload found

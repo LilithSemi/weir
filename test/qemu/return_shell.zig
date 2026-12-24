@@ -1,5 +1,5 @@
 //! The shell of the return test firmware. It makes an image returned call of
-//! its own, which M-mode denies. Then it starts argtest from its own volume,
+//! its own, which M-mode denies. Then it starts `argtest 7` from its own volume,
 //! prints the status, and ends through Exit.
 
 const std = @import("std");
@@ -10,6 +10,20 @@ pub const panic = uefi.panic;
 
 const efi = std.os.uefi;
 const argtest_path = std.unicode.utf8ToUtf16LeStringLiteral("\\EFI\\apps\\argtest.efi");
+const argv = [_][*:0]const u16{
+    std.unicode.utf8ToUtf16LeStringLiteral("argtest"),
+    std.unicode.utf8ToUtf16LeStringLiteral("7"),
+};
+
+const ShellParameters = extern struct {
+    argv: [*]const [*:0]const u16,
+    argc: usize,
+    stdin: ?efi.FileHandle,
+    stdout: ?efi.FileHandle,
+    stderr: ?efi.FileHandle,
+
+    pub const guid align(8) = efi.protocol.ShellParameters.guid;
+};
 
 pub fn main() efi.Status {
     const out = uefi.init();
@@ -59,6 +73,8 @@ fn runArgtest() !efi.Status {
     @memcpy(path[len..][0..4], &[_]u8{ 0x7f, 0xff, 0x04, 0x00 });
 
     const child = try bs.loadImage(false, efi.handle, .{ .device_path = @ptrCast(&path) });
+    var params: ShellParameters = .{ .argv = &argv, .argc = argv.len, .stdin = null, .stdout = null, .stderr = null };
+    _ = try bs.installProtocolInterface(child, &params);
     const exit_data = try bs.startImage(child);
     return exit_data.code;
 }

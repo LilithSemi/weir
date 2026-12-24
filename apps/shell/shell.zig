@@ -4,11 +4,13 @@ const std = @import("std");
 const efi = std.os.uefi;
 
 const cmds = @import("cmds.zig");
-const Env = @import("env.zig").Env;
+const env_mod = @import("env.zig");
+const Env = env_mod.Env;
 const Line = @import("line.zig").Line;
 const line_mod = @import("line.zig");
 const parse = @import("parse.zig");
 const path = @import("path.zig");
+const run = @import("run.zig");
 
 const Status = efi.Status;
 const File = efi.protocol.File;
@@ -89,6 +91,8 @@ pub const Shell = struct {
     ahead: [64]efi.protocol.SimpleTextInput.Key.Input = undefined,
     ahead_len: usize = 0,
     bs: *efi.tables.BootServices = undefined,
+    /// The volume that the shell loaded from.
+    home: ?efi.Handle = null,
 
     /// Builds the maps. The file systems come first in handle order, then the
     /// block devices that have no file system.
@@ -133,6 +137,14 @@ pub const Shell = struct {
             if (m.is_block == is_block and m.index == index) return i;
         }
         return null;
+    }
+
+    /// The map of the shell volume, or fs0 when the shell volume has no map.
+    pub fn homeMap(sh: *const Shell) ?usize {
+        for (sh.maps[0..sh.map_count], 0..) |m, i| {
+            if (!m.is_block and m.handle == sh.home) return i;
+        }
+        return sh.findMap(false, 0);
     }
 
     pub fn cwdText(sh: *const Shell, map: usize) []const u16 {
@@ -243,7 +255,8 @@ pub const Shell = struct {
     pub fn execute(sh: *Shell, text: []const u16) void {
         var words: [parse.max_args][]const u16 = undefined;
         var scratch: [1024]u16 = undefined;
-        const count = parse.split(text, &words, &scratch, &sh.env) catch {
+        var vars: Vars = .{ .sh = sh };
+        const count = parse.split(text, &words, &scratch, &vars) catch {
             sh.fail(std.unicode.utf8ToUtf16LeStringLiteral("parse"), .invalid_parameter);
             return;
         };
@@ -260,7 +273,7 @@ pub const Shell = struct {
         const command = for (&cmds.table) |*c| {
             if (cmds.nameMatches(c.name, name)) break c;
         } else {
-            sh.fail(name, .not_found);
+            if (!run.app(sh, text, words[0..count])) sh.fail(name, .not_found);
             return;
         };
         command.run(sh, words[1..count]) catch |err| {
@@ -275,6 +288,21 @@ pub const Shell = struct {
         const map = sh.findMap(false, v.index) orelse return sh.fail(name, .not_found);
         sh.cur = map;
         sh.lasterror = .success;
+    }
+};
+
+/// The variables of a line: the shell variables, and `lasterror` in hex as
+/// EDK2 gives it.
+const Vars = struct {
+    sh: *const Shell,
+    buf: [18]u16 = undefined,
+
+    pub fn get(self: *Vars, name: []const u16) ?[]const u16 {
+        if (!env_mod.eqlIgnoreCase(name, std.unicode.utf8ToUtf16LeStringLiteral("lasterror"))) return self.sh.env.get(name);
+        var digits: [18]u8 = undefined;
+        const hex = std.fmt.bufPrint(&digits, "0x{x}", .{@backingInt(self.sh.lasterror)}) catch unreachable;
+        for (hex, 0..) |c, i| self.buf[i] = c;
+        return self.buf[0..hex.len];
     }
 };
 

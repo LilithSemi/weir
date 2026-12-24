@@ -49,6 +49,31 @@ const AppBuild = struct {
     }
 };
 
+/// Builds the firmware of `mod` with `apps` as its apps volume.
+fn testFirmware(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    ld: std.Build.LazyPath,
+    name: []const u8,
+    apps: std.Build.LazyPath,
+) *std.Build.Step.ObjCopy {
+    const test_mod = b.createModule(.{
+        .root_source_file = mod.root_source_file,
+        .target = mod.resolved_target,
+        .optimize = mod.optimize,
+        .code_model = .medium,
+    });
+    var imports = mod.import_table.iterator();
+    while (imports.next()) |entry| {
+        if (!std.mem.eql(u8, entry.key_ptr.*, "weir_apps")) test_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    }
+    test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
+    const exe = b.addExecutable(.{ .name = name, .root_module = test_mod });
+    exe.entry = .{ .symbol_name = "_start" };
+    exe.setLinkerScript(ld);
+    return exe.addObjCopy(.{ .format = .binary });
+}
+
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
@@ -517,29 +542,35 @@ pub fn build(b: *std.Build) void {
     });
     const qemu_test_step = b.step("qemu-test", "Run the console scripts in test/qemu under QEMU");
 
-    // return.script runs on a firmware whose apps volume has a test shell
-    // that starts argtest. The rest of that firmware is the default build.
+    // Some scripts run on a test firmware. It is the default build with its
+    // own apps volume.
+    const argtest_efi = app_build.efi(b, "argtest", b.path("apps/argtest/main.zig"));
+
+    // return.script: a test shell that starts argtest.
     const return_pack = b.addRunArtifact(appfs_pack);
     const return_apps = return_pack.addOutputFileArg("weir-return-apps.img");
     return_pack.addArg("EFI\\apps\\shell.efi");
     return_pack.addFileArg(app_build.efi(b, "return_shell", b.path("test/qemu/return_shell.zig")));
     return_pack.addArg("EFI\\apps\\argtest.efi");
-    return_pack.addFileArg(app_build.efi(b, "argtest", b.path("apps/argtest/main.zig")));
-    const return_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .code_model = .medium,
-    });
-    var imports = mod.import_table.iterator();
-    while (imports.next()) |entry| {
-        if (!std.mem.eql(u8, entry.key_ptr.*, "weir_apps")) return_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    return_pack.addFileArg(argtest_efi);
+    const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps);
+
+    // apps.script and zurl.script: the Weir Shell, argtest and a startup.nsh.
+    // ZURL_EFI names a zurl.efi to add. Without it zurl.script does not run.
+    const apps_pack = b.addRunArtifact(appfs_pack);
+    const apps_apps = apps_pack.addOutputFileArg("weir-apps-test.img");
+    apps_pack.addArg("EFI\\apps\\shell.efi");
+    apps_pack.addFileArg(app_build.efi(b, "shell", b.path("apps/shell/main.zig")));
+    apps_pack.addArg("EFI\\apps\\argtest.efi");
+    apps_pack.addFileArg(argtest_efi);
+    apps_pack.addArg("startup.nsh");
+    apps_pack.addFileArg(b.path("test/qemu/startup.nsh"));
+    const zurl_efi = b.graph.environ_map.get("ZURL_EFI");
+    if (zurl_efi) |p| {
+        apps_pack.addArg("EFI\\apps\\zurl.efi");
+        apps_pack.addFileArg(.{ .cwd_relative = p });
     }
-    return_mod.addAnonymousImport("weir_apps", .{ .root_source_file = return_apps });
-    const return_exe = b.addExecutable(.{ .name = "weir-return-test", .root_module = return_mod });
-    return_exe.entry = .{ .symbol_name = "_start" };
-    return_exe.setLinkerScript(main_ld);
-    const return_bin = return_exe.addObjCopy(.{ .format = .binary });
+    const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps);
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
@@ -557,10 +588,18 @@ pub fn build(b: *std.Build) void {
             }
         }.lessThan);
         for (names.items) |name| {
-            const on_return_bin = std.mem.eql(u8, name, "return.script");
+            const firmware = if (std.mem.eql(u8, name, "return.script"))
+                return_bin
+            else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script"))
+                apps_bin
+            else
+                bin;
+            if (std.mem.eql(u8, name, "zurl.script") and zurl_efi == null) {
+                continue;
+            }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = for ([_][]const u8{ "boot.script", "esc.script", "other_key.script", "return.script", "shell.script" }) |s| {
+            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "esc.script", "other_key.script", "return.script", "shell.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
@@ -568,7 +607,7 @@ pub fn build(b: *std.Build) void {
             }
             const run_script = b.addRunArtifact(qemu_console);
             run_script.addArg("qemu-system-riscv64");
-            run_script.addFileArg(if (on_return_bin) return_bin.getOutput() else bin.getOutput());
+            run_script.addFileArg(firmware.getOutput());
             run_script.addFileArg(b.path(b.fmt("test/qemu/{s}", .{name})));
             qemu_test_step.dependOn(&run_script.step);
         }

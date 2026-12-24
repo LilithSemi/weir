@@ -59,7 +59,7 @@ pub const Env = struct {
     }
 };
 
-fn eqlIgnoreCase(a: []const u16, b: []const u16) bool {
+pub fn eqlIgnoreCase(a: []const u16, b: []const u16) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
         if (fold(x) != fold(y)) return false;

@@ -1,0 +1,8 @@
+# zurl.efi from the ZURL_EFI path prints its usage.
+timeout 60
+expect Weir Shell
+expect fs0:\>
+send zurl --help
+expect Usage: zurl
+send exit
+expect [boot] the image returned

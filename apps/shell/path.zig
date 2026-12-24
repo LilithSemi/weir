@@ -68,6 +68,17 @@ fn isSep(c: u16) bool {
     return c == '\\' or c == '/';
 }
 
+/// True when the last name of `text` has a dot.
+pub fn hasExtension(text: []const u16) bool {
+    const start = if (std.mem.lastIndexOfAny(u16, text, &.{ '\\', '/', ':' })) |i| i + 1 else 0;
+    return std.mem.indexOfScalar(u16, text[start..], '.') != null;
+}
+
+/// True when `text` is a bare name, with no volume and no directory.
+pub fn isBareName(text: []const u16) bool {
+    return std.mem.indexOfAny(u16, text, &.{ '\\', '/', ':' }) == null;
+}
+
 const testing = std.testing;
 
 fn wide(comptime text: []const u8) []const u16 {
@@ -135,4 +146,19 @@ test "splitVolume rejects text that is not a volume" {
     try testing.expectEqual(@as(?Volume, null), splitVolume(wide("dir\\a:b")));
     try testing.expectEqual(@as(?Volume, null), splitVolume(wide("fs0")));
     try testing.expectEqual(@as(?Volume, null), splitVolume(wide("c:\\")));
+}
+
+test "hasExtension looks at the last name only" {
+    try testing.expect(hasExtension(wide("app.efi")));
+    try testing.expect(hasExtension(wide("fs0:\\a\\b.nsh")));
+    try testing.expect(!hasExtension(wide("argtest")));
+    try testing.expect(!hasExtension(wide("dir.d\\app")));
+    try testing.expect(!hasExtension(wide("fs0:")));
+}
+
+test "isBareName refuses a volume and a directory" {
+    try testing.expect(isBareName(wide("argtest")));
+    try testing.expect(!isBareName(wide("fs0:argtest")));
+    try testing.expect(!isBareName(wide(".\\argtest")));
+    try testing.expect(!isBareName(wide("a/b")));
 }
