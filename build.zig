@@ -342,6 +342,8 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
     const pure_tests = [_][]const u8{
+        "apps/shell/line.zig",
+        "apps/shell/parse.zig",
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
         "src/apps/format.zig",
