@@ -19,8 +19,9 @@ const ShellParameters = extern struct {
 };
 
 // Prints argc and each argv, and ends through Exit with the number in
-// argv[1], or 0. It leaves two timer events open for the firmware to close at
-// unload, so a test that runs it many times finds a leak.
+// argv[1], or 0. `argtest locate` finds the volume of its own path with
+// LocateDevicePath. It leaves two timer events open for the firmware to close
+// at unload, so a test that runs it many times finds a leak.
 pub fn main() efi.Status {
     const out = uefi.init();
     const bs = efi.system_table.boot_services orelse return .aborted;
@@ -37,8 +38,8 @@ pub fn main() efi.Status {
     for (params.argv[0..params.argc]) |arg| {
         out.print("{f}\n", .{std.unicode.fmtUtf16Le(std.mem.span(arg))}) catch {};
     }
-    const code = if (params.argc > 1) number(std.mem.span(params.argv[1])) else 0;
-    bs.exit(efi.handle, @fromBackingInt(@intCast(code)), null) catch {};
+    const code: efi.Status = if (params.argc > 1) mode(out, bs, std.mem.span(params.argv[1])) else .success;
+    bs.exit(efi.handle, code, null) catch {};
     out.writeAll("argtest: exit returned\n") catch {};
     return .aborted;
 }
@@ -48,6 +49,49 @@ fn number(arg: []const u16) usize {
     if (arg.len > buf.len) return 0;
     for (arg, 0..) |c, i| buf[i] = std.math.cast(u8, c) orelse return 0;
     return std.fmt.parseInt(usize, buf[0..arg.len], 0) catch 0;
+}
+
+fn mode(out: *std.Io.Writer, bs: *efi.tables.BootServices, arg: []const u16) efi.Status {
+    if (eqlAscii(arg, "locate")) return locate(out, bs);
+    return @fromBackingInt(@intCast(number(arg)));
+}
+
+fn eqlAscii(arg: []const u16, comptime s: []const u8) bool {
+    return std.mem.eql(u16, arg, std.unicode.utf8ToUtf16LeStringLiteral(s));
+}
+
+/// LocateDevicePath with the path of this image finds the volume of the image.
+fn locate(out: *std.Io.Writer, bs: *efi.tables.BootServices) efi.Status {
+    const li = (bs.handleProtocol(efi.protocol.LoadedImage, efi.handle) catch null) orelse return .aborted;
+    const volume = li.device_handle orelse return .aborted;
+    const volume_path = (bs.handleProtocol(efi.protocol.DevicePath, volume) catch null) orelse return .aborted;
+    var path: [512]u8 align(8) = undefined;
+    const head = pathNodes(@ptrCast(volume_path), path.len) orelse return .aborted;
+    const tail = pathNodes(@ptrCast(li.file_path), path.len) orelse return .aborted;
+    const tail_len = tail.len + 4;
+    if (head.len + tail_len > path.len) return .aborted;
+    @memcpy(path[0..head.len], head);
+    @memcpy(path[head.len..][0..tail_len], tail.ptr[0..tail_len]);
+    const found = (bs.locateDevicePath(@ptrCast(&path), efi.protocol.SimpleFileSystem) catch null) orelse {
+        out.writeAll("argtest: locate found no handle\n") catch {};
+        return .not_found;
+    };
+    const rest: [*]const u8 = @ptrCast(found[0]);
+    out.print("argtest: locate {s} rest {x:0>2}/{x:0>2}\n", .{
+        if (found[1] == volume) "same volume" else "another volume", rest[0], rest[1],
+    }) catch {};
+    return .success;
+}
+
+/// The nodes of a device path before its end node.
+fn pathNodes(p: [*]const u8, max: usize) ?[]const u8 {
+    var len: usize = 0;
+    while (p[len] != 0x7f) {
+        const node_len = std.mem.readInt(u16, p[len + 2 ..][0..2], .little);
+        if (node_len < 4 or len + node_len > max) return null;
+        len += node_len;
+    }
+    return p[0..len];
 }
 
 /// The load options of an image that the firmware boots name its boot option.

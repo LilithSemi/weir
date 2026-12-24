@@ -168,6 +168,10 @@ entries. Until a setup app exists, the setup entry is the Weir Shell.
 - `EFI_BLOCK_IO_PROTOCOL` and `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`, so the loaded
   app reads the ESP.
 - `EFI_LOAD_FILE2_PROTOCOL`, which serves an initramfs to the Linux EFI stub.
+  `LocateDevicePath` looks at every handle with the protocol and gives the one
+  whose device path is the longest prefix of the path. When Weir has an
+  embedded initrd, the Linux EFI stub gets it, also after a boot loader
+  installs its own.
 - `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL` and `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` over the
   console UART.
 - `RISCV_EFI_BOOT_PROTOCOL`, which reports the boot hart ID.

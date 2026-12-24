@@ -61,7 +61,6 @@ var device_path = [_]u8{
     0x52, 0x31, 0xcc, 0x68,
     0x7f, 0xff, 0x04, 0x00, // End of device path
 };
-const VENDOR_NODE_LEN = 20;
 
 // install() writes lf2 before the app can reach it.
 var lf2: LoadFile2 = undefined; // zippy:ignore unsafe_undefined
@@ -114,14 +113,4 @@ pub fn reset() void {
 pub fn region() ?struct { base: usize, len: usize } {
     if (handle == null or data.len == 0) return null;
     return .{ .base = @intFromPtr(data.ptr), .len = data.len };
-}
-
-/// LocateDevicePath(LoadFile2): if the initrd handle exists, return it and
-/// advance the caller's device-path pointer past our vendor node.
-pub fn matchLoadFile2(guid: *const uefi.Guid, dp: **const anyopaque, device: *?uefi.Handle) bool {
-    if (handle == null) return false;
-    if (!std.mem.eql(u8, std.mem.asBytes(guid), std.mem.asBytes(&LOAD_FILE2_GUID))) return false;
-    device.* = @ptrCast(handle.?);
-    dp.* = @ptrFromInt(@intFromPtr(dp.*) + VENDOR_NODE_LEN);
-    return true;
 }

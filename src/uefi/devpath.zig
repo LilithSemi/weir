@@ -1,6 +1,7 @@
-//! Device path parts that LoadImage reads: the volume prefix of a path and its
-//! Media/FilePath node. A device path comes from an app, so each read stays in
-//! the slice and each node length is checked.
+//! Device path parts that LoadImage and LocateDevicePath read: the prefix of a
+//! path that a handle path matches, and the Media/FilePath node. A device path
+//! comes from an app, so each read stays in the slice and each node length is
+//! checked.
 
 const std = @import("std");
 
@@ -62,6 +63,25 @@ pub fn longestPrefix(dp: []const u8, prefixes: []const []const u8) ?usize {
         if (best == null or p.len > prefixes[best.?].len) best = i;
     }
     return best;
+}
+
+/// The index of the longest prefix of `dp` that ends on a node boundary of
+/// `dp`. Each prefix is a handle path with no end node. An empty prefix does
+/// not match.
+pub fn longestNodePrefix(dp: []const u8, prefixes: []const []const u8) ?usize {
+    var best: ?usize = null;
+    for (prefixes, 0..) |p, i| {
+        if (p.len == 0 or !std.mem.startsWith(u8, dp, p)) continue;
+        if (!isBoundary(dp, p.len)) continue;
+        if (best == null or p.len > prefixes[best.?].len) best = i;
+    }
+    return best;
+}
+
+fn isBoundary(dp: []const u8, at: usize) bool {
+    var pos: usize = 0;
+    while (pos < at) pos += nodeLen(dp, pos) orelse return false;
+    return pos == at;
 }
 
 /// Decodes the UCS-2 name of the file path node at `at` into `out`. Null when
@@ -143,4 +163,25 @@ test "the lengths count up to and with the end node" {
     const path = disk_node ++ fileNode("\\a") ++ end_node;
     try testing.expectEqual(@as(?usize, path.len - 4), instanceLen(&path));
     try testing.expectEqual(@as(?usize, path.len), totalLen(&path));
+}
+
+test "the longest prefix on a node boundary is the device of a path" {
+    const path = disk_node ++ vendor_node ++ fileNode("\\a") ++ end_node;
+    const prefixes = [_][]const u8{ &disk_node, &(disk_node ++ vendor_node), &.{} };
+    try testing.expectEqual(@as(?usize, 1), longestNodePrefix(&path, &prefixes));
+    // A prefix that ends in a node of the path does not match.
+    const half = [_][]const u8{(disk_node ++ vendor_node)[0..30]};
+    try testing.expectEqual(@as(?usize, null), longestNodePrefix(&path, &half));
+    const initrd = [_][]const u8{&vendor_node};
+    const initrd_path = vendor_node ++ end_node;
+    try testing.expectEqual(@as(?usize, 0), longestNodePrefix(&initrd_path, &initrd));
+}
+
+test "the path of the Linux EFI stub finds the initrd node" {
+    const linux_initrd = [_]u8{
+        0x04, 0x03, 0x14, 0x00, 0x27, 0xe4, 0x68, 0x55, 0xfc, 0x68, 0x3d, 0x4f,
+        0xac, 0x74, 0xca, 0x55, 0x52, 0x31, 0xcc, 0x68, 0x7f, 0xff, 0x04, 0x00,
+    };
+    const prefixes = [_][]const u8{ &disk_node, linux_initrd[0..20] };
+    try testing.expectEqual(@as(?usize, 1), longestNodePrefix(&linux_initrd, &prefixes));
 }

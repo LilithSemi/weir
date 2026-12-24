@@ -1,0 +1,8 @@
+# Boot services for a boot manager app, through argtest.
+timeout 60
+expect fs0:\>
+send argtest locate
+expect argtest: locate same volume rest 04/04
+expect fs0:\>
+send exit
+expect [boot] the image returned

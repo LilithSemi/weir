@@ -588,7 +588,8 @@ pub fn build(b: *std.Build) void {
     return_pack.addFileArg(argtest_efi);
     const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps);
 
-    // apps.script and zurl.script: the Weir Shell, argtest and a startup.nsh.
+    // apps.script, services.script and zurl.script: the Weir Shell, argtest and
+    // a startup.nsh.
     // ZURL_EFI names a zurl.efi to add. Without it zurl.script does not run.
     const test_shell_efi = app_build.efi(b, "shell", b.path("apps/shell/main.zig"));
     const apps_pack = b.addRunArtifact(appfs_pack);
@@ -671,7 +672,7 @@ pub fn build(b: *std.Build) void {
                 vars_bin
             else if (std.mem.eql(u8, name, "return.script"))
                 return_bin
-            else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script"))
+            else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script") or std.mem.eql(u8, name, "services.script"))
                 apps_bin
             else
                 bin;
@@ -690,7 +691,7 @@ pub fn build(b: *std.Build) void {
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {

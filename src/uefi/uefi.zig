@@ -218,6 +218,7 @@ fn stub() callconv(.c) usize {
 }
 
 const not_found = @backingInt(Status.not_found);
+const invalid_parameter = @backingInt(Status.invalid_parameter);
 
 fn guidEql(a: *const uefi.Guid, b: *const uefi.Guid) bool {
     return std.mem.eql(u8, std.mem.asBytes(a), std.mem.asBytes(b));
@@ -354,15 +355,35 @@ fn protocolsPerHandle(
     return ok;
 }
 
-/// LocateDevicePath: the Linux EFI stub uses this to find the LoadFile2 handle
-/// that serves the initrd.
+/// LocateDevicePath: the handle with `guid` whose device path is the longest
+/// prefix of `dp.*`, as UEFI says. `dp.*` moves past the prefix. The Linux EFI
+/// stub finds its initrd this way, from Weir or from a boot loader.
 fn locateDevicePath(
-    guid: *const uefi.Guid,
-    dp: **const anyopaque,
-    device: *?uefi.Handle,
+    guid: ?*const uefi.Guid,
+    dp: ?*?*const anyopaque,
+    device: ?*?uefi.Handle,
 ) callconv(.c) usize {
-    if (initrd.matchLoadFile2(guid, dp, device)) return ok;
-    return not_found;
+    const g = guid orelse return invalid_parameter;
+    const path_ptr = dp orelse return invalid_parameter;
+    const start = path_ptr.* orelse return invalid_parameter;
+    const view = @as([*]const u8, @ptrCast(start))[0..devpath.max_len];
+    const path = view[0 .. devpath.totalLen(view) orelse return invalid_parameter];
+    var hs: [handledb.max_handles]*handledb.Handle = undefined;
+    const n = @min(handledb.locateHandles(g, &hs), hs.len);
+    var prefixes: [hs.len][]const u8 = undefined;
+    for (hs[0..n], prefixes[0..n]) |h, *p| p.* = handlePath(h);
+    const i = devpath.longestNodePrefix(path, prefixes[0..n]) orelse return not_found;
+    const out = device orelse return invalid_parameter;
+    out.* = @ptrCast(hs[i]);
+    path_ptr.* = @ptrFromInt(@intFromPtr(start) + prefixes[i].len);
+    return ok;
+}
+
+/// The device path of `h` without its end node. Empty when it has none.
+fn handlePath(h: *handledb.Handle) []const u8 {
+    const iface: [*]const u8 = @ptrCast(handledb.handleProtocol(h, &uefi.protocol.DevicePath.guid) orelse return &.{});
+    const own = iface[0..devpath.max_len];
+    return own[0 .. devpath.instanceLen(own) orelse 0];
 }
 
 /// InstallProtocolInterface: a driver (or Weir) adds a protocol to a handle.
@@ -867,11 +888,7 @@ fn imageSource(device_path: *const anyopaque) ?ImageSource {
     const guid = &uefi.protocol.DevicePath.guid;
     const n = @min(handledb.locateHandles(guid, &hs), hs.len);
     var prefixes: [hs.len][]const u8 = undefined;
-    for (hs[0..n], prefixes[0..n]) |h, *p| {
-        const iface: [*]const u8 = @ptrCast(handledb.handleProtocol(h, guid).?);
-        const own = iface[0..devpath.max_len];
-        p.* = own[0 .. devpath.instanceLen(own) orelse 0];
-    }
+    for (hs[0..n], prefixes[0..n]) |h, *p| p.* = handlePath(h);
     if (devpath.longestPrefix(path, prefixes[0..n])) |i| {
         return .{ .volume = hs[i], .path = path, .file_at = prefixes[i].len };
     }
