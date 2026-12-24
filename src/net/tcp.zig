@@ -1,6 +1,7 @@
 //! TCP with one listener and one connection. The stack gives each segment to
 //! `input` and calls `output` at the end of each poll. A SYN from a new peer
-//! takes the place of the current connection.
+//! takes the place of the current connection only when the current peer does
+//! not answer a keepalive probe.
 
 const std = @import("std");
 const ipv4 = @import("ipv4.zig");
@@ -21,6 +22,10 @@ pub const rto_ms = 200;
 pub const max_tries = 8;
 pub const arp_retry_ms = 100;
 pub const iss_step = 64000;
+/// The time that the current peer has to answer the probe before a new peer takes over.
+pub const probe_ms = 1000;
+/// A peer that misses the auth deadline cannot connect again for this long.
+pub const auth_lock_ms = 5000;
 
 const max_window = std.math.maxInt(u16);
 const idle = std.math.maxInt(u64);
@@ -254,6 +259,25 @@ pub const Conn = struct {
     snd_wl2: u32,
     adv_window: u32,
     arp_retry_at: u64,
+    /// Set by the user of the connection when the peer proved who it is. A
+    /// peer that did not gets no probe. A SYN from a new peer takes its place
+    /// at once if it sent no bytes, and gets an RST if it did.
+    authed: bool,
+    /// When set, a connection that is not `authed` this long after the
+    /// handshake gets an RST. It stays across connections.
+    auth_ms: ?u64,
+    auth_by: u64,
+    /// The address of the last peer that missed the auth deadline. Its SYNs get
+    /// an RST until `locked_until`. It stays across connections.
+    locked: Ip4,
+    locked_until: u64,
+    /// The end of the time for the answer to a keepalive probe, or `idle`
+    /// when no probe is out. The SYN that caused the probe is from
+    /// `waiting` at `waiting_port`, and its RST needs the ACK `waiting_ack`.
+    probe_until: u64,
+    waiting: Ip4,
+    waiting_port: u16,
+    waiting_ack: u32,
 
     pub fn init(self: *Conn) void {
         self.state = .closed;
@@ -261,6 +285,9 @@ pub const Conn = struct {
         self.iss = 0;
         self.next_iss = 0;
         self.generation = 0;
+        self.auth_ms = null;
+        self.locked = ipv4.any;
+        self.locked_until = 0;
         self.now = 0;
         self.clearConnection();
     }
@@ -268,6 +295,16 @@ pub const Conn = struct {
     pub fn listen(self: *Conn, port: u16, iss: u32) void {
         self.port = port;
         self.next_iss = iss;
+        self.toListen();
+    }
+
+    /// Sends an RST to the peer and goes back to listen.
+    pub fn abort(self: *Conn, stack: anytype) void {
+        switch (self.state) {
+            .closed, .listen => return,
+            .syn_received, .established, .close_wait, .last_ack => {},
+        }
+        sendReset(stack, self.peer, self.port, self.peer_port, self.snd_una, 0, flag.rst);
         self.toListen();
     }
 
@@ -307,6 +344,12 @@ pub const Conn = struct {
         self.snd_wl2 = 0;
         self.adv_window = 0;
         self.arp_retry_at = 0;
+        self.authed = false;
+        self.auth_by = idle;
+        self.probe_until = idle;
+        self.waiting = ipv4.any;
+        self.waiting_port = 0;
+        self.waiting_ack = 0;
     }
 
     fn toListen(self: *Conn) void {
@@ -342,6 +385,8 @@ pub const Conn = struct {
             return;
         };
         if (self.state == .closed or seg.dport != self.port) return resetFor(stack, src, seg);
+        const locked = self.now < self.locked_until and std.mem.eql(u8, &src, &self.locked);
+        if (locked and seg.has(flag.syn) and !seg.has(flag.ack)) return resetFor(stack, src, seg);
         if (self.state == .listen) {
             if (seg.has(flag.rst)) return;
             if (seg.has(flag.ack)) return resetFor(stack, src, seg);
@@ -350,8 +395,7 @@ pub const Conn = struct {
         }
         if (!std.mem.eql(u8, &src, &self.peer) or seg.sport != self.peer_port) {
             if (seg.has(flag.syn) and !seg.has(flag.ack) and !seg.has(flag.rst)) {
-                sendReset(stack, self.peer, self.port, self.peer_port, self.snd_una, 0, flag.rst);
-                self.accept(src, seg);
+                self.synFromNewPeer(stack, src, seg);
             } else {
                 resetFor(stack, src, seg);
             }
@@ -372,9 +416,52 @@ pub const Conn = struct {
             return;
         }
         if (!seg.has(flag.ack)) return;
+        if (self.probe_until != idle) self.refuseWaiting(stack);
         if (!self.acceptable(seg)) return self.dupAck(stack);
         if (!self.inputAck(stack, src, seg)) return;
         self.inputData(stack, seg);
+    }
+
+    /// A live peer that is `authed` keeps its connection. The first SYN from a new peer sends a
+    /// keepalive probe (RFC 1122 4.2.3.6) and is ignored. A peer that does not
+    /// answer in `probe_ms` is dead, and a SYN in the next `probe_ms` takes over.
+    fn synFromNewPeer(self: *Conn, stack: anytype, src: Ip4, seg: Segment) void {
+        switch (self.state) {
+            .closed, .listen => unreachable,
+            // The current peer is in the handshake, so the new peer waits.
+            .syn_received => return resetFor(stack, src, seg),
+            .last_ack => return self.takeOver(stack, src, seg),
+            .established, .close_wait => if (!self.authed) {
+                // A peer that sent bytes can be in the middle of its HELLO.
+                if (self.rcv_nxt != self.irs +% 1) return resetFor(stack, src, seg);
+                return self.takeOver(stack, src, seg);
+            },
+        }
+        // A probe that got no answer marks the peer dead for `probe_ms` only.
+        // A SYN after that time sends a new probe.
+        const dead = self.probe_until != idle and self.now >= self.probe_until and
+            self.now - self.probe_until < probe_ms;
+        if (dead) return self.takeOver(stack, src, seg);
+        if (self.probe_until == idle or self.now >= self.probe_until) {
+            self.probe_until = idle;
+            // One before `snd_una` is outside the peer window also with data in
+            // flight, so the peer must answer with an ACK.
+            if (self.sendAt(stack, self.snd_una -% 1, flag.ack, no_data, null)) self.probe_until = self.now + probe_ms;
+        }
+        self.waiting = src;
+        self.waiting_port = seg.sport;
+        self.waiting_ack = seg.seq +% seg.len();
+    }
+
+    fn takeOver(self: *Conn, stack: anytype, src: Ip4, seg: Segment) void {
+        sendReset(stack, self.peer, self.port, self.peer_port, self.snd_una, 0, flag.rst);
+        self.accept(src, seg);
+    }
+
+    /// The current peer answered, so the SYN that caused the probe gets an RST.
+    fn refuseWaiting(self: *Conn, stack: anytype) void {
+        sendReset(stack, self.waiting, self.port, self.waiting_port, 0, self.waiting_ack, flag.rst | flag.ack);
+        self.probe_until = idle;
     }
 
     /// The RFC 793 test that the segment is in the receive window. With a
@@ -400,7 +487,10 @@ pub const Conn = struct {
             const acked = seg.ack -% self.snd_una;
             switch (self.state) {
                 .closed, .listen => unreachable,
-                .syn_received => self.state = .established,
+                .syn_received => {
+                    self.state = .established;
+                    if (self.auth_ms) |ms| self.auth_by = self.now + ms;
+                },
                 .established, .close_wait => self.tx.drop(acked),
                 .last_ack => {
                     self.toListen();
@@ -469,6 +559,11 @@ pub const Conn = struct {
             .closed, .listen => return,
             .syn_received, .established, .close_wait, .last_ack => {},
         }
+        if (!self.authed and self.now >= self.auth_by) {
+            self.locked = self.peer;
+            self.locked_until = self.now + auth_lock_ms;
+            return self.abort(stack);
+        }
         if (self.now < self.arp_retry_at) return;
         if (self.snd_nxt != self.snd_una and self.now >= self.rto_at) {
             self.tries += 1;
@@ -534,12 +629,16 @@ pub const Conn = struct {
 
     /// Sends a segment at `snd_nxt` with the ACK of `rcv_nxt`.
     fn send(self: *Conn, stack: anytype, flags: u8, data: [2][]const u8, mss_option: ?u16) bool {
+        return self.sendAt(stack, self.snd_nxt, flags, data, mss_option);
+    }
+
+    fn sendAt(self: *Conn, stack: anytype, seq: u32, flags: u8, data: [2][]const u8, mss_option: ?u16) bool {
         var buf: [header_len + 4]u8 = undefined;
         const window = self.windowField();
         const header = writeHeader(&buf, stack.sourceIp(), self.peer, .{
             .sport = self.port,
             .dport = self.peer_port,
-            .seq = self.snd_nxt,
+            .seq = seq,
             .ack = self.rcv_nxt,
             .flags = flags,
             .window = window,
@@ -588,6 +687,7 @@ fn pattern(i: usize) u8 {
 const Peer = struct {
     link: FakeLink = .{},
     stack: TestStack = undefined,
+    ip: Ip4 = peer_ip,
     port: u16 = 40000,
     /// The next sequence number that the peer sends.
     snd: u32 = peer_iss,
@@ -608,7 +708,7 @@ const Peer = struct {
     fn segment(self: *Peer, dport: u16, flags: u8, seq: u32, data: []const u8, mss_option: ?u16) void {
         var buf: [eth.max_frame]u8 = undefined;
         var header_buf: [header_len + 4]u8 = undefined;
-        const header = writeHeader(&header_buf, peer_ip, our_ip, .{
+        const header = writeHeader(&header_buf, self.ip, our_ip, .{
             .sport = self.port,
             .dport = dport,
             .seq = seq,
@@ -622,7 +722,7 @@ const Peer = struct {
         @memcpy(buf[at + header.len ..][0..data.len], data);
         const len = header.len + data.len;
         eth.writeHeader(buf[0..eth.header_len], our_mac, peer_mac, .ipv4);
-        ipv4.writeHeader(buf[eth.header_len..][0..ipv4.header_len], peer_ip, our_ip, protocol, @intCast(len), 1);
+        ipv4.writeHeader(buf[eth.header_len..][0..ipv4.header_len], self.ip, our_ip, protocol, @intCast(len), 1);
         assert(self.link.deliver(buf[0 .. at + len]));
     }
 
@@ -919,35 +1019,92 @@ test "a segment to a port with no listener gets an RST by the RFC 793 rules" {
     try testing.expectEqual(State.listen, peer.conn().state);
 }
 
-test "a SYN from a new peer port takes over the connection and counts a new generation" {
+/// A SYN from port 40001 while the peer at 40000 has the connection.
+fn synFromNewPort(peer: *Peer, seq: u32) void {
+    peer.port = 40001;
+    peer.segment(our_port, flag.syn, seq, "", mss);
+    peer.port = 40000;
+    peer.stack.poll();
+}
+
+fn expectProbe(peer: *Peer, old_snd: u32) !void {
+    const probe = peer.take().?;
+    try testing.expectEqual(flag.ack, probe.flags);
+    try testing.expectEqual(@as(u16, 40000), probe.dport);
+    try testing.expectEqual(peer.conn().snd_una -% 1, probe.seq);
+    try testing.expectEqual(old_snd, probe.ack);
+    try testing.expectEqual(@as(usize, 0), probe.data.len);
+}
+
+test "a SYN from a new peer port probes the old peer, and its ACK keeps the connection and resets the new peer" {
     var peer: Peer = .{};
     peer.init();
     try peer.connect(mss);
+    peer.conn().authed = true;
+    const new_iss: u32 = 0x7000_0000;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, peer.snd);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+
+    // The old peer answers the probe with a duplicate ACK.
+    peer.send(flag.ack, "");
+    peer.stack.poll();
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst | flag.ack, reset.flags);
+    try testing.expectEqual(@as(u16, 40001), reset.dport);
+    try testing.expectEqual(new_iss +% 1, reset.ack);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.established, peer.conn().state);
+    try testing.expectEqual(@as(u16, 40000), peer.conn().peer_port);
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+
+    // The probe is done, so a SYN after the probe time sends a new probe.
+    clock += probe_ms;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, peer.snd);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+}
+
+test "an old peer that does not answer the probe in 1 s is taken over on the next SYN" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.conn().authed = true;
+    // Data in flight shows that the reset has `snd_una` and that the takeover drops the send buffer.
     peer.conn().txByte('x');
     peer.stack.poll();
     _ = peer.take().?;
-    const last_ack = peer.rcv;
-    try testing.expect(peer.conn().snd_nxt != last_ack);
+    const old_snd = peer.snd;
+    const new_iss: u32 = 0x7000_0000;
+    clock = 5;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, old_snd);
+
+    clock = 5 + probe_ms - 1;
+    synFromNewPort(&peer, new_iss);
+    // Only the retransmission of the data goes out.
+    while (peer.take()) |seg| try testing.expectEqual(flag.ack | flag.psh, seg.flags);
     try testing.expectEqual(@as(u32, 1), peer.conn().generation);
 
-    clock = 5;
-    peer.port = 40001;
-    peer.snd = 0x7000_0000;
-    peer.segment(our_port, flag.syn, peer.snd, "", mss);
-    peer.snd +%= 1;
-    peer.stack.poll();
+    clock = 5 + probe_ms;
+    synFromNewPort(&peer, new_iss);
     const reset = peer.take().?;
     try testing.expectEqual(flag.rst, reset.flags);
     try testing.expectEqual(@as(u16, 40000), reset.dport);
-    try testing.expectEqual(last_ack, reset.seq);
+    try testing.expectEqual(our_iss +% 1, reset.seq);
     const syn_ack = peer.take().?;
     try testing.expectEqual(flag.syn | flag.ack, syn_ack.flags);
     try testing.expectEqual(@as(u16, 40001), syn_ack.dport);
     try testing.expectEqual(our_iss +% iss_step, syn_ack.seq);
-    try testing.expectEqual(peer.snd, syn_ack.ack);
+    try testing.expectEqual(new_iss +% 1, syn_ack.ack);
     try testing.expectEqual(@as(u32, 2), peer.conn().generation);
     try testing.expectEqual(@as(usize, 0), peer.conn().tx.len);
+    try testing.expectEqual(null, peer.take());
 
+    peer.port = 40001;
+    peer.snd = new_iss +% 1;
     peer.rcv = syn_ack.seq +% 1;
     peer.send(flag.ack, "");
     peer.stack.poll();
@@ -956,12 +1113,106 @@ test "a SYN from a new peer port takes over the connection and counts a new gene
 
     // The old peer gets a reset for its late data.
     peer.port = 40000;
-    peer.segment(our_port, flag.ack, peer_iss +% 1, "old", null);
+    peer.segment(our_port, flag.ack, old_snd, "old", null);
     peer.stack.poll();
     const stale = peer.take().?;
     try testing.expectEqual(flag.rst, stale.flags);
     try testing.expectEqual(@as(u16, 40000), stale.dport);
     try testing.expectEqual(State.established, peer.conn().state);
+}
+
+test "an RST from the old peer after the probe lets the next SYN take over" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.conn().authed = true;
+    const new_iss: u32 = 0x7000_0000;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, peer.snd);
+
+    // The RFC 793 reset of a peer that lost the connection has the ACK of the probe as its sequence number.
+    peer.segment(our_port, flag.rst, peer.snd, "", null);
+    peer.stack.poll();
+    try testing.expectEqual(State.listen, peer.conn().state);
+    try testing.expectEqual(null, peer.take());
+
+    synFromNewPort(&peer, new_iss);
+    const syn_ack = peer.take().?;
+    try testing.expectEqual(flag.syn | flag.ack, syn_ack.flags);
+    try testing.expectEqual(@as(u16, 40001), syn_ack.dport);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+    try testing.expectEqual(null, peer.take());
+}
+
+test "a SYN with a new ISN from the same peer port takes over at once" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.segment(our_port, flag.syn, 0x7000_0000, "", mss);
+    peer.stack.poll();
+    const syn_ack = peer.take().?;
+    try testing.expectEqual(flag.syn | flag.ack, syn_ack.flags);
+    try testing.expectEqual(@as(u32, 0x7000_0001), syn_ack.ack);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+    try testing.expectEqual(null, peer.take());
+}
+
+test "a SYN from a new peer port in syn_received gets an RST and the handshake goes on" {
+    var peer: Peer = .{};
+    peer.init();
+    peer.segment(our_port, flag.syn, peer_iss, "", mss);
+    peer.stack.poll();
+    _ = peer.take().?;
+    synFromNewPort(&peer, 0x7000_0000);
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst | flag.ack, reset.flags);
+    try testing.expectEqual(@as(u16, 40001), reset.dport);
+    try testing.expectEqual(@as(u32, 0x7000_0001), reset.ack);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.syn_received, peer.conn().state);
+    try testing.expectEqual(@as(u16, 40000), peer.conn().peer_port);
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+}
+
+test "a SYN long after a probe with no answer sends a new probe and does not take over" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.conn().authed = true;
+    const new_iss: u32 = 0x7000_0000;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, peer.snd);
+
+    clock += 2 * probe_ms;
+    synFromNewPort(&peer, new_iss);
+    try expectProbe(&peer, peer.snd);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+
+    // The new probe gets the full time again.
+    clock += probe_ms - 1;
+    synFromNewPort(&peer, new_iss);
+    try testing.expectEqual(null, peer.take());
+    clock += 1;
+    synFromNewPort(&peer, new_iss);
+    try testing.expectEqual(flag.rst, peer.take().?.flags);
+    try testing.expectEqual(flag.syn | flag.ack, peer.take().?.flags);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+}
+
+test "abort sends an RST at snd_una and goes back to listen" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.conn().txByte('x');
+    peer.stack.poll();
+    _ = peer.take().?;
+    peer.conn().abort(&peer.stack);
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst, reset.flags);
+    try testing.expectEqual(our_iss +% 1, reset.seq);
+    try testing.expectEqual(State.listen, peer.conn().state);
+    try testing.expectEqual(@as(u32, 0), peer.conn().txFree());
 }
 
 test "a SYN that comes again in syn_received gets the SYN-ACK again" {
@@ -1146,4 +1397,107 @@ test "an older segment that comes late does not change the peer window" {
     try testing.expectEqual(@as(u32, 30000), peer.conn().peer_window);
     try testing.expectEqual(start +% 5, peer.conn().rcv_nxt);
     for ("abcde") |expected| try testing.expectEqual(expected, peer.conn().rxByte().?);
+}
+
+test "a SYN from a new peer port takes over at once when the old peer is not authed" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    synFromNewPort(&peer, 0x7000_0000);
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst, reset.flags);
+    try testing.expectEqual(@as(u16, 40000), reset.dport);
+    const syn_ack = peer.take().?;
+    try testing.expectEqual(flag.syn | flag.ack, syn_ack.flags);
+    try testing.expectEqual(@as(u16, 40001), syn_ack.dport);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+    // The new connection is not authed until its user says so.
+    try testing.expect(!peer.conn().authed);
+}
+
+test "a connection that is not authed in auth_ms gets an RST, and an authed one stays" {
+    var peer: Peer = .{};
+    peer.init();
+    peer.conn().auth_ms = 2000;
+    try peer.connect(mss);
+    clock = 1999;
+    peer.stack.poll();
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.established, peer.conn().state);
+    clock = 2000;
+    peer.stack.poll();
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst, reset.flags);
+    try testing.expectEqual(State.listen, peer.conn().state);
+
+    // The peer that missed the deadline is locked, so another address connects.
+    peer.ip = .{ 10, 0, 0, 6 };
+    peer.snd = 0x7000_0000;
+    try peer.connect(mss);
+    peer.conn().authed = true;
+    clock = 10_000;
+    peer.stack.poll();
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.established, peer.conn().state);
+}
+
+test "a SYN from a new peer port gets an RST when the old peer sent bytes but is not authed" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    peer.send(flag.ack | flag.psh, "HE");
+    peer.stack.poll();
+    _ = peer.take().?;
+    synFromNewPort(&peer, 0x7000_0000);
+    const reset = peer.take().?;
+    try testing.expectEqual(flag.rst | flag.ack, reset.flags);
+    try testing.expectEqual(@as(u16, 40001), reset.dport);
+    try testing.expectEqual(@as(u32, 0x7000_0001), reset.ack);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.established, peer.conn().state);
+    try testing.expectEqual(@as(u16, 40000), peer.conn().peer_port);
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+}
+
+test "a peer that misses the auth deadline gets an RST for each SYN for 5 s, and another address connects at once" {
+    var peer: Peer = .{};
+    peer.init();
+    peer.conn().auth_ms = 2000;
+    try peer.connect(mss);
+    clock = 2000;
+    peer.stack.poll();
+    try testing.expectEqual(flag.rst, peer.take().?.flags);
+    try testing.expectEqual(State.listen, peer.conn().state);
+
+    clock = 2000 + auth_lock_ms - 1;
+    peer.port = 40001;
+    peer.segment(our_port, flag.syn, 0x7000_0000, "", mss);
+    peer.stack.poll();
+    const refused = peer.take().?;
+    try testing.expectEqual(flag.rst | flag.ack, refused.flags);
+    try testing.expectEqual(@as(u32, 0x7000_0001), refused.ack);
+    try testing.expectEqual(State.listen, peer.conn().state);
+    try testing.expectEqual(@as(u32, 1), peer.conn().generation);
+
+    peer.ip = .{ 10, 0, 0, 6 };
+    peer.snd = 0x7100_0000;
+    try peer.connect(mss);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+
+    // The lock also holds while another peer has the connection.
+    peer.ip = peer_ip;
+    peer.port = 40002;
+    peer.segment(our_port, flag.syn, 0x7200_0000, "", mss);
+    peer.stack.poll();
+    try testing.expectEqual(flag.rst | flag.ack, peer.take().?.flags);
+    try testing.expectEqual(@as(u32, 2), peer.conn().generation);
+
+    clock = 2000 + auth_lock_ms;
+    peer.conn().authed = true;
+    peer.segment(our_port, flag.syn, 0x7200_0000, "", mss);
+    peer.stack.poll();
+    // The lock is over, so the SYN gets the probe of the authed peer.
+    const probe = peer.take().?;
+    try testing.expectEqual(flag.ack, probe.flags);
+    try testing.expectEqual(@as(u16, 40001), probe.dport);
 }
