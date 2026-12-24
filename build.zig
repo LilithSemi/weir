@@ -397,6 +397,7 @@ pub fn build(b: *std.Build) void {
         "src/uefi/images.zig",
         "src/uefi/page_alloc.zig",
         "src/uefi/timer.zig",
+        "src/uswid/cbor.zig",
         "src/var/efi.zig",
         "src/var/log.zig",
         "src/var/rt_abi.zig",
