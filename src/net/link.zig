@@ -1,0 +1,43 @@
+//! The Harbor Ethernet MAC of the board, brought up with conduit's driver.
+
+const std = @import("std");
+const conduit = @import("conduit");
+const soc = @import("soc");
+const clint = @import("../arch/riscv/clint.zig");
+const unit_id = @import("../drivers/unit_id.zig");
+const eth = @import("eth.zig");
+
+const harbor_eth = conduit.driver.harbor_eth;
+
+// The descriptors and frame buffers hold no initial data, so they stay out of
+// the image.
+var buffers: harbor_eth.Buffers linksection(".noinit") = undefined;
+var device: harbor_eth.HarborEth = undefined;
+
+/// The address from the tree, or a locally administered one.
+pub fn macAddress() eth.Mac {
+    if (soc.eth) |e| if (e.mac) |mac| return mac;
+    return eth.localMac(soc.model, unit_id.read(), clint.time());
+}
+
+fn nowUs() u64 {
+    const us = @as(u128, clint.time()) * std.time.us_per_s / soc.timebase_hz;
+    return @truncate(us);
+}
+
+/// Resets the MAC and the PHY, then waits for a link for `timeout_ms`. Call it once.
+pub fn bringUp(timeout_ms: u64) error{ NoDevice, BadId, NoPhy, NoLink }!*harbor_eth.HarborEth {
+    const e = soc.eth orelse return error.NoDevice;
+    const end = @as(u64, @intFromPtr(&buffers)) + @sizeOf(harbor_eth.Buffers);
+    if (end > @as(u64, 1) << 32) return error.BadId;
+    device = harbor_eth.bind(conduit.Mmio.direct(e.base), &buffers, .{
+        .clock_hz = e.clock_hz,
+        .phy_addr = e.phy_addr,
+        .max_speed = if (e.max_speed_mbps >= 1000) .s1000 else if (e.max_speed_mbps >= 100) .s100 else .s10,
+        .mac = macAddress(),
+        .now_us = nowUs,
+    });
+    try device.init();
+    _ = device.link(timeout_ms * std.time.us_per_ms) orelse return error.NoLink;
+    return &device;
+}

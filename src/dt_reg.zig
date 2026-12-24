@@ -381,3 +381,78 @@ test "a property with no value is present" {
     try testing.expect(!nthHasProp(dtb, "ns16550a", 0, "cap-sd-highspeed"));
     try testing.expect(!nthHasProp(dtb, "ns16550a", 1, "reg-shift"));
 }
+
+/// The bytes of a property of node number `index` of the nodes with this compatible.
+pub fn nthPropBytes(dtb: []const u8, compatible: []const u8, index: usize, name: []const u8) ?[]const u8 {
+    const node = find(dtb, .{ .compatible = .{ .id = compatible, .index = index } }, name) orelse return null;
+    return node.prop;
+}
+
+/// The number of the first node with this compatible whose `status` is
+/// missing, "okay" or "ok".
+pub fn firstEnabled(dtb: []const u8, compatible: []const u8) ?usize {
+    for (0..count(dtb, compatible)) |index| {
+        const status = nthPropBytes(dtb, compatible, index, "status") orelse return index;
+        const text = std.mem.sliceTo(status, 0);
+        if (std.mem.eql(u8, text, "okay") or std.mem.eql(u8, text, "ok")) return index;
+    }
+    return null;
+}
+
+test "the PHY address is the reg of the node that phy-handle names" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try b.beginNode("ethernet@10002000");
+    try b.propString("compatible", "harbor,ethernet-1");
+    try b.propCells("reg", &.{ 0x10002000, 0x1000 });
+    try b.propU32("phy-handle", 5);
+    try b.prop("local-mac-address", &.{ 2, 0, 0, 0, 0, 9 });
+    try b.beginNode("mdio");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 0);
+    try b.beginNode("ethernet-phy@7");
+    try b.propCells("reg", &.{7});
+    try b.propU32("phandle", 5);
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    const id = "harbor,ethernet-1";
+    try testing.expectEqual(@as(u64, 7), byPhandle(dtb, propU32(dtb, id, "phy-handle").?).?.base);
+    try testing.expectEqualSlices(u8, &.{ 2, 0, 0, 0, 0, 9 }, nthPropBytes(dtb, id, 0, "local-mac-address").?);
+    try testing.expect(nthPropBytes(dtb, id, 0, "mac-address") == null);
+}
+
+test "the first node that is not disabled" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    const names = [_][]const u8{ "a@1", "b@2", "c@3", "d@4" };
+    const status = [_]?[]const u8{ "disabled", "fail", "okay", null };
+    for (names, status) |name, st| {
+        try b.beginNode(name);
+        try b.propString("compatible", "harbor,ethernet-1");
+        if (st) |s| try b.propString("status", s);
+        try b.endNode();
+    }
+    try b.beginNode("e@5");
+    try b.propString("compatible", "harbor,other");
+    try b.propString("status", "disabled");
+    try b.endNode();
+    try b.beginNode("f@6");
+    try b.propString("compatible", "harbor,okname");
+    try b.propString("status", "ok");
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    try testing.expectEqual(@as(?usize, 2), firstEnabled(dtb, "harbor,ethernet-1"));
+    try testing.expectEqual(@as(?usize, null), firstEnabled(dtb, "harbor,other"));
+    try testing.expectEqual(@as(?usize, 0), firstEnabled(dtb, "harbor,okname"));
+    try testing.expectEqual(@as(?usize, null), firstEnabled(dtb, "harbor,none"));
+}
