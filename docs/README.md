@@ -8,6 +8,7 @@
 - [sbi.md](sbi.md) - the SBI implementation.
 - [acpi.md](acpi.md) - the ACPI tables.
 - [smbios.md](smbios.md) - the SMBIOS tables.
+- [fwupd.md](fwupd.md) - updating Weir from Linux with fwupd.
 - [measured-boot.md](measured-boot.md) - the TPM measurement chain and event log.
 - [fsbl.md](fsbl.md) - the first-stage boot loader (loads the firmware, trains the DDR).
 - [device-tree.md](device-tree.md) - the device-tree bindings Weir reads.

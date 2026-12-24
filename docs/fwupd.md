@@ -1,0 +1,65 @@
+# fwupd
+
+fwupd on Linux can write a new Weir to the `river-firmware` flash partition
+with its MTD plugin. Weir gives fwupd an instance ID from the SMBIOS tables and
+the installed version in a uSWID blob in the image.
+
+## Instance ID
+
+fwupd makes the instance ID from the type 1 manufacturer, the type 1 product
+and the name of the MTD partition. fwupd changes each run of space and
+`_&/\-(),` to one `-`. For the KC705 board file the ID is:
+
+```
+MTD\VENDOR_Lilith-Semiconductor&PRODUCT_Estuary-V1-KC705&NAME_river-firmware
+```
+
+The product is `<soc.family> <soc.variant> (<board.name>)` from the board file,
+for example `Estuary V1 (KC705)`. fwupd makes one `-` of the ` (` and drops the
+`)` at the end, so the ID has `Estuary-V1-KC705`.
+See [smbios.md](smbios.md#board-identity). A build with no board file uses the
+device tree `model` as the product, so that ID can change. fwupd also makes
+`MTD\VENDOR_Lilith-Semiconductor&NAME_river-firmware`, which has no product.
+
+`zig build test` checks the ID of each board file in `test/boards`.
+When you add a board file there, give it a named import for table.zig in
+`build.zig` and add its ID to `board_files` in `src/smbios/table.zig`.
+
+## Version
+
+At build time Weir makes a uSWID blob from the build version (`-Dversion`, the
+default is the version in `build.zig.zon`). It has a uSWID header of version 3
+and one coSWID tag in CBOR:
+
+- `software-version` is major.minor.patch, with the semver version scheme.
+- `summary` is the full build version, with its prerelease and build parts.
+- `tag-id` is a UUID made from the type 1 product. It does not change with the
+  version.
+- `entity` is Lilith Semiconductor (`lilithsemi.com`), the tag creator and the
+  software creator.
+
+The linker puts the blob at offset 0x100 of `weir-firmware.bin`, after the reset
+entry and before all other code and data. The slot is 0x200 bytes. The packed image starts with an
+8-byte header, so the blob is at offset 0x108 of the partition. The build fails
+when the blob is not at 0x100 or is larger than the slot.
+
+The type 0 BIOS version is the same major.minor.patch. With
+`smbios-version-fallback`, fwupd uses it when it cannot read the blob.
+
+## Quirk file
+
+River puts the quirk file in the OS image. These are the values for the KC705:
+
+```
+[MTD\VENDOR_Lilith-Semiconductor&PRODUCT_Estuary-V1-KC705&NAME_river-firmware]
+Plugin = mtd
+FirmwareGType = FuUswidFirmware
+MtdMetadataOffset = 0x108
+MtdMetadataSize = 0x200
+Flags = smbios-version-fallback
+```
+
+The update payload is `weir-firmware-packed.bin`. fwupd writes it from offset 0
+of the partition.
+
+To check the blob of a build, see [testing.md](testing.md#fwupd).

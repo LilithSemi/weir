@@ -43,12 +43,14 @@ fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
     cpu.halt();
 }
 
-// Force-link the reset entry, the trap vector, and the Harbor drivers. Weir
-// never names their exports, so each import makes the linker keep them.
+// Force-link the reset entry, the trap vector, the Harbor drivers and the
+// uSWID blob. Weir never names their exports, so each import makes the
+// linker keep them.
 comptime {
     _ = @import("start.zig"); // zippy:ignore discarded_error -- links the _start reset entry
     _ = @import("arch/riscv/trap.zig"); // zippy:ignore discarded_error -- links the trap vector
     _ = @import("drivers.zig"); // zippy:ignore discarded_error -- links the Harbor drivers
+    _ = @import("uswid.zig"); // zippy:ignore discarded_error -- links the uSWID blob for fwupd
 }
 
 const banner =

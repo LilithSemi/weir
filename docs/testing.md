@@ -139,6 +139,27 @@ has run these two commands against Weir yet. Weir keeps a variable with the
 non-volatile attribute across a reset, so the next boot shows it again. See
 [uefi.md](uefi.md#runtime-access) for the rules.
 
+## fwupd
+
+`zig build test` checks the bytes of the uSWID blob. To check that fwupd reads
+it, cut the slot out of the packed image and parse it with `fwupdtool`. This
+needs nix, so it is not part of `zig build test`:
+
+```
+od -A x -t x1 -j 0x108 -N 16 zig-out/bin/weir-firmware-packed.bin
+dd if=zig-out/bin/weir-firmware-packed.bin of=uswid.bin bs=1 skip=$((0x108)) count=$((0x200))
+LANG=C nix shell nixpkgs#fwupd -c fwupdtool firmware-parse uswid.bin uswid
+```
+
+`od` shows the uSWID magic `53 42 4f 4d d6 ba 2e ac a3 e6 7a 52 aa ee 3b af`
+at 0x108. The output of `fwupdtool` has the version of the build, for example:
+
+```
+    <version>0.1.0</version>
+```
+
+See [fwupd.md](fwupd.md) for the fields.
+
 ## Hardware
 
 The reference hardware is a River Creek V1 or Delta V1 SoC on a Digilent Arty

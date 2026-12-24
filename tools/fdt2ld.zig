@@ -92,7 +92,17 @@ const main_template =
     \\SECTIONS
     \\{{
     \\    . = RAM_BASE;
-    \\    .text : {{ KEEP(*(.text.boot)) *(.text .text.*) }}
+    \\    /* fwupd reads the uSWID blob at a fixed offset of the image. The blob
+    \\     * comes after the reset entry and before all other code and data, so its
+    \\     * offset stays the same. */
+    \\    .text : {{
+    \\        KEEP(*(.text.boot))
+    \\        . = RAM_BASE + 0x100;
+    \\        __uswid_start = .; KEEP(*(.uswid)) __uswid_end = .;
+    \\        *(.text .text.*)
+    \\    }}
+    \\    ASSERT(__uswid_start == RAM_BASE + 0x100, "The uSWID blob is not at offset 0x100 of the image.")
+    \\    ASSERT(__uswid_end - __uswid_start <= 0x200, "The uSWID blob is larger than its 0x200 byte slot.")
     \\    . = ALIGN(8);
     \\    .rodata : {{ *(.rodata .rodata.* .srodata .srodata.*) }}
     \\    . = ALIGN(8);
