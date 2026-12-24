@@ -298,6 +298,20 @@ pub const Conn = struct {
         self.toListen();
     }
 
+    /// Aborts a connection that is not `authed` at its deadline, and locks its
+    /// peer. Call it after the user read what came in, so a peer whose proof
+    /// waits in `rx` is not aborted.
+    pub fn checkAuth(self: *Conn, stack: anytype) void {
+        switch (self.state) {
+            .closed, .listen, .syn_received => return,
+            .established, .close_wait, .last_ack => {},
+        }
+        if (self.authed or self.now < self.auth_by) return;
+        self.locked = self.peer;
+        self.locked_until = self.now + auth_lock_ms;
+        self.abort(stack);
+    }
+
     /// Sends an RST to the peer and goes back to listen.
     pub fn abort(self: *Conn, stack: anytype) void {
         switch (self.state) {
@@ -558,11 +572,6 @@ pub const Conn = struct {
         switch (self.state) {
             .closed, .listen => return,
             .syn_received, .established, .close_wait, .last_ack => {},
-        }
-        if (!self.authed and self.now >= self.auth_by) {
-            self.locked = self.peer;
-            self.locked_until = self.now + auth_lock_ms;
-            return self.abort(stack);
         }
         if (self.now < self.arp_retry_at) return;
         if (self.snd_nxt != self.snd_una and self.now >= self.rto_at) {
@@ -1422,10 +1431,12 @@ test "a connection that is not authed in auth_ms gets an RST, and an authed one 
     try peer.connect(mss);
     clock = 1999;
     peer.stack.poll();
+    peer.conn().checkAuth(&peer.stack);
     try testing.expectEqual(null, peer.take());
     try testing.expectEqual(State.established, peer.conn().state);
     clock = 2000;
     peer.stack.poll();
+    peer.conn().checkAuth(&peer.stack);
     const reset = peer.take().?;
     try testing.expectEqual(flag.rst, reset.flags);
     try testing.expectEqual(State.listen, peer.conn().state);
@@ -1437,6 +1448,7 @@ test "a connection that is not authed in auth_ms gets an RST, and an authed one 
     peer.conn().authed = true;
     clock = 10_000;
     peer.stack.poll();
+    peer.conn().checkAuth(&peer.stack);
     try testing.expectEqual(null, peer.take());
     try testing.expectEqual(State.established, peer.conn().state);
 }
@@ -1466,6 +1478,7 @@ test "a peer that misses the auth deadline gets an RST for each SYN for 5 s, and
     try peer.connect(mss);
     clock = 2000;
     peer.stack.poll();
+    peer.conn().checkAuth(&peer.stack);
     try testing.expectEqual(flag.rst, peer.take().?.flags);
     try testing.expectEqual(State.listen, peer.conn().state);
 
@@ -1500,4 +1513,28 @@ test "a peer that misses the auth deadline gets an RST for each SYN for 5 s, and
     const probe = peer.take().?;
     try testing.expectEqual(flag.ack, probe.flags);
     try testing.expectEqual(@as(u16, 40001), probe.dport);
+}
+
+test "checkAuth after the read keeps a peer whose proof came in before the deadline" {
+    var peer: Peer = .{};
+    peer.init();
+    peer.conn().auth_ms = 5000;
+    try peer.connect(mss);
+    peer.send(flag.ack | flag.psh, "HELLO");
+    clock = 6000;
+    // The stack polls past the deadline before the user reads, and does not abort.
+    peer.stack.poll();
+    while (peer.take()) |seg| try testing.expectEqual(flag.ack, seg.flags);
+    try testing.expectEqual(State.established, peer.conn().state);
+    for ("HELLO") |byte| try testing.expectEqual(byte, peer.conn().rxByte().?);
+    peer.conn().authed = true;
+    peer.conn().checkAuth(&peer.stack);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(State.established, peer.conn().state);
+
+    // With no proof, the same check aborts.
+    peer.conn().authed = false;
+    peer.conn().checkAuth(&peer.stack);
+    try testing.expectEqual(flag.rst, peer.take().?.flags);
+    try testing.expectEqual(State.listen, peer.conn().state);
 }

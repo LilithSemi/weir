@@ -102,10 +102,6 @@ pub const Port = struct {
         return p.conn.tx.write(bytes);
     }
 
-    pub fn peer(p: *const Port) u32 {
-        return std.mem.readInt(u32, &p.conn.peer, .big);
-    }
-
     pub fn info(p: *const Port) proto.Info {
         return p.info_fn();
     }

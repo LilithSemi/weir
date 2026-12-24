@@ -17,7 +17,7 @@ var device: harbor_eth.HarborEth = undefined;
 /// The address from the tree, or a locally administered one.
 pub fn macAddress() eth.Mac {
     if (soc.eth) |e| if (e.mac) |mac| return mac;
-    return eth.localMac(soc.model, unit_id.read());
+    return eth.localMac(soc.model, unit_id.read(), clint.time());
 }
 
 fn nowUs() u64 {

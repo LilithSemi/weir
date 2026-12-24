@@ -60,12 +60,14 @@ test "an IPv6 frame and a short frame do not parse" {
 }
 
 /// A locally administered address: 0x02 then five bytes of an FNV-1a hash of
-/// the inputs. It is the same at each boot, and it tells nothing about the time.
-pub fn localMac(name: []const u8, unit_id: ?u64) Mac {
+/// the name and the unit ID. With a unit ID, it is the same at each boot. With
+/// none, the time goes in, so two boards of one model do not get one address.
+pub fn localMac(name: []const u8, unit_id: ?u64, time: u64) Mac {
     var hash: u64 = 0xcbf29ce484222325;
     for (name) |byte| hash = (hash ^ byte) *% 0x100000001b3;
-    var tail: [8]u8 = undefined;
-    std.mem.writeInt(u64, &tail, unit_id orelse 0, .little);
+    var tail: [9]u8 = undefined;
+    tail[0] = @intFromBool(unit_id != null);
+    std.mem.writeInt(u64, tail[1..9], unit_id orelse time, .little);
     for (tail) |byte| hash = (hash ^ byte) *% 0x100000001b3;
     var mac: Mac = undefined;
     mac[0] = 0x02;
@@ -73,10 +75,54 @@ pub fn localMac(name: []const u8, unit_id: ?u64) Mac {
     return mac;
 }
 
-test "a local address is locally administered and follows each input" {
-    const base = localMac("Estuary", 1);
+test "a local address is locally administered, stable with a unit ID and from the time without one" {
+    const base = localMac("Estuary", 1, 100);
     try testing.expectEqual(@as(u8, 0x02), base[0]);
-    try testing.expectEqual(base, localMac("Estuary", 1));
-    try testing.expect(!std.mem.eql(u8, &base, &localMac("Estuary", 2)));
-    try testing.expect(!std.mem.eql(u8, &base, &localMac("Estuary2", 1)));
+    try testing.expectEqual(base, localMac("Estuary", 1, 101));
+    try testing.expect(!std.mem.eql(u8, &base, &localMac("Estuary", 2, 100)));
+    try testing.expect(!std.mem.eql(u8, &base, &localMac("Estuary2", 1, 100)));
+    const no_id = localMac("Estuary", null, 100);
+    try testing.expectEqual(@as(u8, 0x02), no_id[0]);
+    try testing.expect(!std.mem.eql(u8, &no_id, &localMac("Estuary", null, 101)));
+    // A unit ID of 100 and a time of 100 do not give one address.
+    try testing.expect(!std.mem.eql(u8, &no_id, &localMac("Estuary", 100, 100)));
+}
+
+/// A value that goes out on the network, such as a DHCP xid. It comes from a
+/// label, the MAC and a count.
+pub fn wireId(label: []const u8, mac: Mac, count: u32) u32 {
+    var hash: u32 = 0x811c9dc5;
+    var count_bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &count_bytes, count, .little);
+    for ([_][]const u8{ label, &mac, &count_bytes }) |part| {
+        for (part) |byte| hash = (hash ^ byte) *% 0x01000193;
+    }
+    return hash;
+}
+
+test "a wire id follows the label, the MAC and the count" {
+    const mac: Mac = .{ 0x02, 1, 2, 3, 4, 5 };
+    const id = wireId("xid", mac, 0);
+    try testing.expectEqual(id, wireId("xid", mac, 0));
+    try testing.expect(id != wireId("xid", mac, 1));
+    try testing.expect(id != wireId("iss", mac, 0));
+    try testing.expect(id != wireId("xid", .{ 0x02, 1, 2, 3, 4, 6 }, 0));
+}
+
+/// The first TCP sequence number of a session. The session token is in the
+/// hash, so a peer that knows the MAC cannot predict it.
+pub fn issId(mac: Mac, count: u32, token: []const u8) u32 {
+    var hash = wireId("iss", mac, count);
+    for (token) |byte| hash = (hash ^ byte) *% 0x01000193;
+    return hash;
+}
+
+test "two session tokens give two ISS values" {
+    const mac: Mac = .{ 0x02, 1, 2, 3, 4, 5 };
+    const a: [16]u8 = @splat(1);
+    var b = a;
+    b[15] = 2;
+    try testing.expectEqual(issId(mac, 1, &a), issId(mac, 1, &a));
+    try testing.expect(issId(mac, 1, &a) != issId(mac, 1, &b));
+    try testing.expect(issId(mac, 1, &a) != wireId("iss", mac, 1));
 }

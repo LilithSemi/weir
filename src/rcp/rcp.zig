@@ -8,13 +8,11 @@ const soc = @import("soc");
 const proto = @import("proto.zig");
 const console = @import("../console/console.zig");
 const clint = @import("../arch/riscv/clint.zig");
-const csr = @import("../arch/riscv/csr.zig");
 const reset = @import("../sbi/reset.zig");
 const storage = @import("../block/storage.zig");
 const ctrl_proto = @import("ctrl_proto.zig");
 const server = @import("server.zig");
 const tcp_port = @import("tcp_port.zig");
-const entropy = @import("entropy.zig");
 
 /// The image has the net code only when the tree has an Ethernet MAC.
 const net_on = soc.eth != null;
@@ -97,26 +95,19 @@ pub fn run(dev: ctrl_proto.Device) noreturn {
 const Net = struct {
     const core = @import("../net/core.zig");
     const link = @import("../net/link.zig");
-    const unit_id = @import("../drivers/unit_id.zig");
     const Stack = core.Stack(*conduit.driver.harbor_eth.HarborEth);
 
     const tcp_port_number = 7700;
     const link_timeout_ms = 5000;
-    /// The link wait goes in steps of this length, with one pool sample for each step.
-    const link_step_ms = 10;
     const dhcp_timeout_ms = 10_000;
     /// A client that sends no right HELLO in this time after the handshake gets an RST.
-    const hello_timeout_ms = 2000;
+    const hello_timeout_ms = 5000;
 
     var stack: Stack = undefined;
     var tcp_srv: server.Server(tcp_port.Port) = undefined;
     var mac: core.Mac = undefined;
     /// The count of NET_UP requests that got to the address step. It makes each xid new.
     var attempts: u32 = 0;
-    var pool: entropy.Pool = .{};
-    /// True while the waits for the network add samples to the pool.
-    var collecting = false;
-    var token: [proto.token_len]u8 = undefined;
     var session: proto.NetUp = undefined;
     var reply: proto.NetUpReply = undefined;
     /// Only a bind that fails is final. A link that does not come up or a
@@ -124,10 +115,20 @@ const Net = struct {
     var state: enum { down, failed, bound, linked, up } = .down;
 
     fn up(req: proto.NetUp) server.NetUpResult {
-        if (state == .up) return if (sameSession(req)) .{ .ok = reply } else .{ .err = .bad_request };
         if (req.mode == .static and req.ip == 0) return .{ .err = .bad_request };
-        collecting = true;
-        defer collecting = false;
+        if (state == .up) {
+            // JTAG is trusted, so a NET_UP replaces the session and drops the TCP client.
+            stack.tcp.abort(&stack);
+            if (server.netUpStep(session, req) == .keep_address) {
+                session = req;
+                reply.token = req.token;
+                tcp_srv.setToken(req.token);
+                stack.tcp.listen(tcp_port_number, core.eth.issId(mac, attempts, &req.token));
+                console.out.writeAll("[rcp] new session token, same address\n") catch {};
+                return .{ .ok = reply };
+            }
+            state = .linked;
+        }
         switch (state) {
             .up => unreachable,
             .failed => return .{ .err = .no_link },
@@ -139,10 +140,6 @@ const Net = struct {
                     return .{ .err = .no_link };
                 };
                 stack.init(dev, mac, nowMs);
-                pool.add(&mac);
-                var id: [8]u8 = undefined;
-                std.mem.writeInt(u64, &id, unit_id.read() orelse 0, .little);
-                pool.add(&id);
                 state = .bound;
                 if (!waitLink()) return .{ .err = .no_link };
             },
@@ -152,7 +149,7 @@ const Net = struct {
         attempts +%= 1;
         switch (req.mode) {
             .static => stack.cfg = .{ .ip = ip4(req.ip), .prefix = @intCast(req.prefix), .gw = ip4(req.gw) },
-            .dhcp => switch (core.dhcp.acquire(&stack, entropy.wireId("xid", mac, attempts), dhcp_timeout_ms)) {
+            .dhcp => switch (core.dhcp.acquire(&stack, core.eth.wireId("xid", mac, attempts), dhcp_timeout_ms)) {
                 .lease => {},
                 .no_lease => {
                     console.out.writeAll("[rcp] no dhcp lease\n") catch {};
@@ -161,10 +158,7 @@ const Net = struct {
             },
         }
         const cfg = stack.cfg.?;
-        sample();
-        token = pool.token();
-        // The ISS goes out in each SYN-ACK, so it must not come from the pool.
-        stack.tcp.listen(tcp_port_number, entropy.wireId("iss", mac, attempts));
+        stack.tcp.listen(tcp_port_number, core.eth.issId(mac, attempts, &req.token));
         stack.tcp.auth_ms = hello_timeout_ms;
         tcp_srv.init(.{
             .conn = &stack.tcp,
@@ -173,14 +167,14 @@ const Net = struct {
             .abort_fn = abortConn,
             .info_fn = tcpInfo,
             .generation = stack.tcp.generation,
-        }, served, .{ .token = &token, .now_ms = nowMs });
+        }, served, .{ .token = req.token });
         session = req;
         reply = .{
             .ip = core.ipv4.toInt(cfg.ip),
             .prefix = cfg.prefix,
             .gw = core.ipv4.toInt(cfg.gw),
             .port = tcp_port_number,
-            .token = token,
+            .token = req.token,
         };
         state = .up;
         const ip = cfg.ip;
@@ -188,30 +182,13 @@ const Net = struct {
         return .{ .ok = reply };
     }
 
-    /// A second NET_UP must ask for the same addressing as the first.
-    fn sameSession(req: proto.NetUp) bool {
-        return switch (req.mode) {
-            .dhcp => session.mode == .dhcp,
-            .static => std.meta.eql(req, session),
-        };
-    }
-
     fn waitLink() bool {
-        var waited: u64 = 0;
-        while (waited < link_timeout_ms) : (waited += link_step_ms) {
-            sample();
-            if (link.waitLink(link_step_ms)) {
-                sample();
-                state = .linked;
-                return true;
-            }
+        if (link.waitLink(link_timeout_ms)) {
+            state = .linked;
+            return true;
         }
         console.out.writeAll("[rcp] no ethernet link\n") catch {};
         return false;
-    }
-
-    fn sample() void {
-        pool.sample(clint.time(), csr.read("mcycle"));
     }
 
     /// Polls the stack, then serves one TCP request. Gives the mode of a REBOOT request.
@@ -226,7 +203,11 @@ const Net = struct {
         }
         const action = tcp_srv.poll();
         // Only a client that sent the token gets the probe that keeps its connection.
-        if (tcp_srv.transport.generation == stack.tcp.generation) stack.tcp.authed = tcp_srv.open;
+        if (tcp_srv.transport.generation == stack.tcp.generation) {
+            stack.tcp.authed = tcp_srv.open;
+            // After the read, so a HELLO that waits in rx counts.
+            stack.tcp.checkAuth(&stack);
+        }
         return switch (action) {
             .none => null,
             .reboot => |r| r.mode,
@@ -262,9 +243,7 @@ const Net = struct {
         return statusInfo(jtag);
     }
 
-    /// The DHCP wait reads the clock at each poll, so the pool samples here.
     fn nowMs() u64 {
-        if (collecting) sample();
         return @truncate(@as(u128, clint.time()) * std.time.ms_per_s / soc.timebase_hz);
     }
 

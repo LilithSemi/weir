@@ -2,8 +2,7 @@
 //! `rxByte() ?u8`, `txFree() u32`, `txByte(u8)` and `info() proto.Info`. It
 //! can also give `rxRead([]u8) usize` and `txWrite([]const u8) usize`, to
 //! move the data of a large frame in one call, and `txBegin()`, which the
-//! server calls before each reply. A network transport gives `peer() u32`, the
-//! address of the client, for the HELLO lock.
+//! server calls before each reply.
 
 const std = @import("std");
 const proto = @import("proto.zig");
@@ -22,13 +21,8 @@ pub const ErrCode = proto.ErrCode;
 
 pub const Options = struct {
     /// Set for a network transport. Then each request waits for a HELLO with this token.
-    token: ?*const [proto.token_len]u8 = null,
-    /// The clock for the HELLO lock. Set it with `token`.
-    now_ms: ?*const fn () u64 = null,
+    token: ?[proto.token_len]u8 = null,
 };
-
-/// After a wrong token, each HELLO gets bad_token with no compare for this long.
-pub const hello_lock_ms = 1000;
 
 pub const Action = union(enum) {
     none,
@@ -38,6 +32,19 @@ pub const Action = union(enum) {
     /// The caller closes the connection after a bad_token reply.
     drop_client,
 };
+
+/// What a NET_UP does to the network session that is up. JTAG is trusted, so
+/// each NET_UP replaces the token. The address step runs again only when the
+/// mode or the static address changes.
+pub const NetUpStep = enum { keep_address, new_address };
+
+pub fn netUpStep(current: proto.NetUp, req: proto.NetUp) NetUpStep {
+    if (req.mode != current.mode) return .new_address;
+    return switch (req.mode) {
+        .dhcp => .keep_address,
+        .static => if (req.ip == current.ip and req.prefix == current.prefix and req.gw == current.gw) .keep_address else .new_address,
+    };
+}
 
 pub const NetUpResult = union(enum) {
     ok: proto.NetUpReply,
@@ -61,15 +68,9 @@ pub fn Server(comptime Transport: type) type {
     return struct {
         transport: Transport,
         devices: []const Block,
-        token: ?*const [proto.token_len]u8,
+        token: ?[proto.token_len]u8,
         /// False until a HELLO with the token, on a transport with a token.
         open: bool,
-        now_ms: ?*const fn () u64,
-        /// The lock is for the client address `hello_locked_peer` only, so a bad
-        /// HELLO from one host does not keep out the others. It stays after
-        /// `reset`, so a new connection does not end the lock.
-        hello_locked_until: u64,
-        hello_locked_peer: u32,
         decoder: proto.Decoder,
         payload: [proto.max_payload]u8,
         frame: [proto.header_len + proto.max_payload + proto.trailer_len]u8,
@@ -82,7 +83,6 @@ pub fn Server(comptime Transport: type) type {
         const bulk_rx = @hasDecl(Deref, "rxRead");
         const bulk_tx = @hasDecl(Deref, "txWrite");
         const tx_begin = @hasDecl(Deref, "txBegin");
-        const has_peer = @hasDecl(Deref, "peer");
 
         /// The buffers are too large for the stack, so the caller keeps the
         /// server in static memory and sets it up in place.
@@ -90,10 +90,13 @@ pub fn Server(comptime Transport: type) type {
             self.transport = transport;
             self.devices = devices;
             self.token = opts.token;
-            assert((opts.token == null) == (opts.now_ms == null));
-            self.now_ms = opts.now_ms;
-            self.hello_locked_until = 0;
-            self.hello_locked_peer = 0;
+            self.reset();
+        }
+
+        /// A new token for a server that has one. The client must send HELLO again.
+        pub fn setToken(self: *Self, token: [proto.token_len]u8) void {
+            assert(self.token != null);
+            self.token = token;
             self.reset();
         }
 
@@ -207,16 +210,8 @@ pub fn Server(comptime Transport: type) type {
         fn hello(self: *Self, bytes: []const u8, action: *Action) Outcome {
             const token = self.token orelse return .{ .err = .{ .code = .bad_request, .msg = "hello is for tcp" } };
             const req = proto.Hello.read(bytes) catch return badRequest();
-            const now = self.now_ms.?();
             self.open = false;
-            const peer: u32 = if (has_peer) self.transport.peer() else 0;
-            if (peer == self.hello_locked_peer and now < self.hello_locked_until) {
-                action.* = .drop_client;
-                return .{ .err = .{ .code = .bad_token, .msg = "wait after a bad token" } };
-            }
-            if (!std.crypto.timing_safe.eql([proto.token_len]u8, req.token, token.*)) {
-                self.hello_locked_until = now + hello_lock_ms;
-                self.hello_locked_peer = peer;
+            if (!std.crypto.timing_safe.eql([proto.token_len]u8, req.token, token)) {
                 action.* = .drop_client;
                 return .{ .err = .{ .code = .bad_token, .msg = "bad token" } };
             }
@@ -294,10 +289,6 @@ fn badRequest() Outcome {
 
 const testing = std.testing;
 
-test {
-    _ = @import("entropy.zig");
-}
-
 const Fake = struct {
     rx: []const u8 = "",
     rx_at: usize = 0,
@@ -305,7 +296,6 @@ const Fake = struct {
     tx_len: usize = 0,
     /// The free space that each txFree call gives, to test a full FIFO.
     free: u32 = 7,
-    peer_ip: u32 = 0xC0A8_0105,
 
     const info_value: proto.Info = .{
         .stage = 3,
@@ -338,10 +328,6 @@ const Fake = struct {
 
     pub fn info(_: *Fake) proto.Info {
         return info_value;
-    }
-
-    pub fn peer(self: *Fake) u32 {
-        return self.peer_ip;
     }
 };
 
@@ -490,16 +476,10 @@ test "REBOOT replies, then asks the caller for the reset" {
 }
 
 const test_token: [proto.token_len]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
-var test_clock: u64 = 0;
-
-fn testNow() u64 {
-    return test_clock;
-}
 
 fn setUpTcp() void {
     setUp();
-    test_clock = 0;
-    test_server.init(&test_fake, &test_devices, .{ .token = &test_token, .now_ms = testNow });
+    test_server.init(&test_fake, &test_devices, .{ .token = test_token });
 }
 
 fn helloRequest(seq: u16, token: [proto.token_len]u8) []const u8 {
@@ -519,7 +499,6 @@ test "with a token, each request waits for a HELLO with the right token" {
     wrong[15] ^= 0x80;
     try expectErr(exchange(helloRequest(3, wrong)), .bad_token);
     try expectErr(exchange(request(.info, 4, "")), .not_open);
-    test_clock = hello_lock_ms;
 
     const ok = exchange(helloRequest(5, test_token)) orelse return error.TestExpectedReply;
     try testing.expectEqual(proto.Type.ok, ok.kind);
@@ -537,7 +516,7 @@ test "NET_UP on the network transport is a bad request" {
     setUpTcp();
     _ = exchange(helloRequest(1, test_token));
     var payload: [proto.NetUp.size]u8 = undefined;
-    _ = (proto.NetUp{ .mode = .dhcp, .ip = 0, .prefix = 0, .gw = 0 }).write(&payload);
+    _ = (proto.NetUp{ .mode = .dhcp, .ip = 0, .prefix = 0, .gw = 0, .token = test_token }).write(&payload);
     test_fake.rx = request(.net_up, 2, &payload);
     test_fake.rx_at = 0;
     test_fake.tx_len = 0;
@@ -572,7 +551,7 @@ test "reset asks for a HELLO again and drops the partial frame" {
 
 test "NET_UP on JTAG gives the parsed request and its seq, with no reply yet" {
     setUp();
-    const up: proto.NetUp = .{ .mode = .static, .ip = 0xC0A80132, .prefix = 24, .gw = 0xC0A80101 };
+    const up: proto.NetUp = .{ .mode = .static, .ip = 0xC0A80132, .prefix = 24, .gw = 0xC0A80101, .token = test_token };
     var payload: [proto.NetUp.size]u8 = undefined;
     _ = up.write(&payload);
     test_fake.rx = request(.net_up, 0x4242, &payload);
@@ -700,45 +679,58 @@ test "the bulk calls move a 32 KiB write and read, and a bad CRC still drops the
     try testing.expectEqualSlices(u8, &data, read.payload);
 }
 
-test "a wrong HELLO drops the client and locks HELLO for 1 s, also over a reset" {
-    setUpTcp();
-    var wrong = test_token;
-    wrong[0] ^= 1;
-    test_clock = 5000;
-    try expectErr(exchange(helloRequest(1, wrong)), .bad_token);
-    try testing.expectEqual(Action.drop_client, test_action);
-
-    // The right token in the lock gets bad_token, and the lock does not grow.
-    test_server.reset();
-    test_clock = 5000 + hello_lock_ms - 1;
-    try expectErr(exchange(helloRequest(2, test_token)), .bad_token);
-    try testing.expectEqual(Action.drop_client, test_action);
-    try expectErr(exchange(request(.info, 3, "")), .not_open);
-
-    test_clock = 5000 + hello_lock_ms;
-    const ok = exchange(helloRequest(4, test_token)) orelse return error.TestExpectedReply;
-    try testing.expectEqual(proto.Type.ok, ok.kind);
-    try testing.expectEqual(Action.none, test_action);
-    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 5, "")).?.kind);
-}
-
-test "a bad HELLO locks only its own address, and a right HELLO from another address opens" {
+test "a wrong HELLO asks the caller to drop the client" {
     setUpTcp();
     var wrong = test_token;
     wrong[3] ^= 1;
-    test_clock = 100;
-    test_fake.peer_ip = 0xC0A8_010A;
     try expectErr(exchange(helloRequest(1, wrong)), .bad_token);
     try testing.expectEqual(Action.drop_client, test_action);
-
-    test_server.reset();
-    test_fake.peer_ip = 0xC0A8_010B;
     const ok = exchange(helloRequest(2, test_token)) orelse return error.TestExpectedReply;
     try testing.expectEqual(proto.Type.ok, ok.kind);
     try testing.expectEqual(Action.none, test_action);
+}
 
-    // The first address is still locked.
-    test_server.reset();
-    test_fake.peer_ip = 0xC0A8_010A;
+test "NET_UP with a zero token is a bad request" {
+    setUp();
+    var payload: [proto.NetUp.size]u8 = undefined;
+    _ = (proto.NetUp{ .mode = .dhcp, .ip = 0, .prefix = 0, .gw = 0, .token = test_token }).write(&payload);
+    @memset(payload[10..], 0);
+    try expectErr(exchange(request(.net_up, 1, &payload)), .bad_request);
+    try testing.expectEqual(Action.none, test_action);
+}
+
+test "setToken replaces the token and asks for a HELLO again" {
+    setUpTcp();
+    try testing.expectEqual(proto.Type.ok, exchange(helloRequest(1, test_token)).?.kind);
+    var next = test_token;
+    next[7] ^= 0x55;
+    test_server.setToken(next);
+    try expectErr(exchange(request(.info, 2, "")), .not_open);
     try expectErr(exchange(helloRequest(3, test_token)), .bad_token);
+    const ok = exchange(helloRequest(4, next)) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, ok.kind);
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 5, "")).?.kind);
+}
+
+test "a NET_UP keeps the address only with the same mode and static address" {
+    const dhcp: proto.NetUp = .{ .mode = .dhcp, .ip = 0, .prefix = 0, .gw = 0, .token = test_token };
+    var next = dhcp;
+    next.token[0] ^= 1;
+    try testing.expectEqual(NetUpStep.keep_address, netUpStep(dhcp, next));
+
+    const static: proto.NetUp = .{ .mode = .static, .ip = 0xC0A80132, .prefix = 24, .gw = 0xC0A80101, .token = test_token };
+    try testing.expectEqual(NetUpStep.new_address, netUpStep(dhcp, static));
+    try testing.expectEqual(NetUpStep.new_address, netUpStep(static, dhcp));
+    var same = static;
+    same.token[0] ^= 1;
+    try testing.expectEqual(NetUpStep.keep_address, netUpStep(static, same));
+    for (0..3) |field| {
+        var moved = static;
+        switch (field) {
+            0 => moved.ip += 1,
+            1 => moved.prefix = 16,
+            else => moved.gw += 1,
+        }
+        try testing.expectEqual(NetUpStep.new_address, netUpStep(static, moved));
+    }
 }
