@@ -55,6 +55,17 @@ When the shell starts, Weir gives it the volumes in this order:
 When Weir finds a block device, it writes `[boot] Weir Shell: N block devices,
 M FAT volumes` as it gives the disks to the shell.
 
+## The app options
+
+When the apps volume has `\EFI\apps\bootmgr.efi` or `\EFI\apps\fwsetup.efi`,
+Weir writes a `Boot####` option for it, as EDK2 does for its boot manager and
+setup apps. The option is active, hidden and in the app category (attributes
+`0x109`), and its descriptions are `Weir Boot Manager` and `Weir Setup`. Weir
+takes the lowest free number, and it writes the option only when it is missing
+or different, so the flash is not written at each boot. Weir does not add the
+options to `BootOrder`. They start from a key, from `BootNext` or from firmware
+setup, and they get console input.
+
 ## The shell
 
 At start, the shell runs `\startup.nsh` of the apps volume. Then it runs

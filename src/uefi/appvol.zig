@@ -24,6 +24,11 @@ pub const apps_guid = uefi.Guid{
     .node = .{ 0x8a, 0x21, 0xb3, 0x57, 0xef, 0xa6 },
 };
 
+comptime {
+    if (!std.mem.eql(u8, &std.mem.toBytes(apps_guid), &@import("../boot/load_option.zig").apps_guid))
+        @compileError("the apps volume GUID of the boot options is not the one of the volume");
+}
+
 const device_path_guid = uefi.Guid{
     .time_low = 0x09576e91,
     .time_mid = 0x6d3f,

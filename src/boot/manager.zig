@@ -25,6 +25,7 @@ const console = @import("../console/console.zig");
 const mem = @import("../mem.zig");
 const tpm = @import("../tpm/tpm.zig");
 const config = @import("../config.zig");
+const format = @import("../apps/format.zig");
 
 // Kernel and initrd read into high RAM, not a small firmware buffer: a NixOS
 // kernel + initramfs are tens of MiB (use -m 2G on QEMU). The layout comes
@@ -284,6 +285,69 @@ fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
 pub fn loadShell() ?Entry {
     if (config.apps_image == null) return null;
     const image = loadApp(shell_path, "Weir Shell") orelse return null;
+    return .{ .image = image, .key_input = true };
+}
+
+/// The boot apps that the firmware gives a hidden app option, as EDK2 does
+/// for its boot manager menu and its setup app.
+pub const App = enum {
+    bootmgr,
+    fwsetup,
+
+    fn path(app: App) []const u8 {
+        return switch (app) {
+            .bootmgr => "\\EFI\\apps\\bootmgr.efi",
+            .fwsetup => "\\EFI\\apps\\fwsetup.efi",
+        };
+    }
+
+    fn description(app: App) []const u8 {
+        return switch (app) {
+            .bootmgr => "Weir Boot Manager",
+            .fwsetup => "Weir Setup",
+        };
+    }
+
+    fn filePathList(app: App) []const u8 {
+        return switch (app) {
+            .bootmgr => &bootmgr_path,
+            .fwsetup => &fwsetup_path,
+        };
+    }
+};
+
+const bootmgr_path = load_option.appPath("\\EFI\\apps\\bootmgr.efi");
+const fwsetup_path = load_option.appPath("\\EFI\\apps\\fwsetup.efi");
+const app_attributes = load_option.active | load_option.hidden | load_option.category_app;
+
+/// Writes the option of each boot app that the apps volume has. It writes
+/// only a missing or changed option, so the flash is not written on each boot.
+pub fn registerApps() void {
+    const image = config.apps_image orelse return;
+    if (!boot_vars.available()) return;
+    const volume = format.parse(image) catch return;
+    for (std.enums.values(App)) |app| {
+        if (volume.find(app.path()[1..]) == null) continue;
+        var want_buf: [128]u8 = undefined;
+        const want = load_option.encode(&want_buf, app_attributes, app.description(), app.filePathList(), &.{}).?;
+        const num = boot_vars.findOption(app.filePathList()) orelse boot_vars.freeOption() orelse {
+            console.err.print("[boot] no free Boot#### number for {s}\n", .{app.path()}) catch {};
+            continue;
+        };
+        if (boot_vars.optionEquals(num, want)) continue;
+        var name: load_option.Name = undefined;
+        if (boot_vars.write(load_option.varName("Boot", num, &name), boot_vars.stored_attributes, want))
+            console.out.print("[boot] wrote Boot{X:0>4} for {s}\n", .{ num, app.path() }) catch {};
+    }
+}
+
+/// The entry of `app`: its option when there is one, else the file on the
+/// apps volume. Null, after a log line, when the apps volume does not have it.
+pub fn loadAppEntry(app: App) ?Entry {
+    if (boot_vars.findOption(app.filePathList())) |num| {
+        if (loadOption(num, staging(mem.kernel_read_base, mem.kernel_read_size))) |entry| return entry;
+    }
+    const image = loadApp(app.path(), app.description()) orelse return null;
     return .{ .image = image, .key_input = true };
 }
 

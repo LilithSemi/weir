@@ -558,9 +558,10 @@ fn runEntry(entry: manager.Entry, hartid: usize, dtb: usize) void {
     runFirst(entry.image, hartid, dtb);
 }
 
-/// Run the setup entry. Until a setup app exists, it is the Weir Shell.
+/// Run the setup app, or the Weir Shell when the apps volume has no setup app.
 fn runSetup(hartid: usize, dtb: usize) void {
-    console.out.writeAll("[boot] firmware setup was asked, but there is no setup app\n") catch {};
+    if (manager.loadAppEntry(.fwsetup)) |entry| return runEntry(entry, hartid, dtb);
+    console.out.writeAll("[boot] no setup app\n") catch {};
     runShell(hartid, dtb);
 }
 
@@ -755,6 +756,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     const dtb_stable = if (dtb_copy_len == 0) dtb_eff else stableDtb(dtb_eff);
 
     boot_vars.publishOsIndicationsSupported();
+    manager.registerApps();
     // A request from the OS for firmware setup goes before the other entries.
     const setup = boot_vars.takeFirmwareSetup();
     if (setup) {

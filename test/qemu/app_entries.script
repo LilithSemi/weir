@@ -1,0 +1,16 @@
+# The firmware writes a hidden app option for each boot app that the apps
+# volume has, and only once. BootNext can start it. In this test volume,
+# bootmgr.efi is argtest.
+timeout 120
+expect [boot] wrote Boot0000 for \EFI\apps\bootmgr.efi
+expect fs0:\>
+send vartest get Boot0000
+expect Boot0000 attributes 0x7 data 0901000048005700650069007200200042006f006f00740020004d0061006e006100670065007200000004031400142205a0627a1d439d558a21b357efa6040430005c004500460049005c0061007000700073005c0062006f006f0074006d00670072002e0065006600690000007fff0400
+send vartest set BootNext 7 0000
+expect fs0:\>
+send reset -c
+absent [boot] wrote Boot
+expect [boot] BootNext is Boot0000
+expect [boot] Boot0000: Weir Boot Manager, \EFI\apps\bootmgr.efi
+expect argtest: no load options
+expect fs0:\>

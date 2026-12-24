@@ -129,3 +129,62 @@ pub fn setBootCurrent(num: u16) void {
 pub fn clearBootCurrent() void {
     remove(wide("BootCurrent"));
 }
+
+const max_name_units = 256;
+const max_option_scan = 0x100;
+
+/// A cap on the names that one step of the walk reads.
+const names_max = 4096;
+
+/// Walks the names of the global variables in the store.
+pub const Names = struct {
+    units: [max_name_units]u16 = undefined,
+    guid: [16]u8 = @splat(0),
+    started: bool = false,
+
+    /// The next name, or null at the end of the store.
+    pub fn next(it: *Names) ?[:0]const u16 {
+        if (!it.started) {
+            it.units[0] = 0;
+            it.started = true;
+        }
+        for (0..names_max) |_| {
+            var size: usize = it.units.len * 2;
+            if (var_store.next(&size, @ptrCast(&it.units), &it.guid) != .success) return null;
+            if (!std.mem.eql(u8, &it.guid, &global_guid)) continue;
+            if (size < 2) return null;
+            return it.units[0 .. size / 2 - 1 :0];
+        }
+        return null;
+    }
+};
+
+/// The number of the Boot#### option whose FilePathList is `path_list`.
+pub fn findOption(path_list: []const u8) ?u16 {
+    var names: Names = .{};
+    while (names.next()) |name| {
+        const num = load_option.varNumber("Boot", name) orelse continue;
+        const data = readOption(num) orelse continue;
+        const opt = load_option.parse(data) catch continue;
+        if (std.mem.eql(u8, opt.file_path_list, path_list)) return num;
+    }
+    return null;
+}
+
+/// The lowest Boot#### number that no variable has.
+pub fn freeOption() ?u16 {
+    var num: u16 = 0;
+    while (num < max_option_scan) : (num += 1) {
+        var name: load_option.Name = undefined;
+        var size: usize = 0;
+        if (var_store.get(load_option.varName("Boot", num, &name), &global_guid, null, &size, null) == .not_found) return num;
+    }
+    return null;
+}
+
+/// True when Boot#### `num` holds `data` and is stored with runtime access.
+pub fn optionEquals(num: u16, data: []const u8) bool {
+    var name: load_option.Name = undefined;
+    const value = read(load_option.varName("Boot", num, &name), &option_buf) orelse return false;
+    return value.attributes == stored_attributes and std.mem.eql(u8, value.data, data);
+}

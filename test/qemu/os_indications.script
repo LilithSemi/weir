@@ -9,7 +9,8 @@ send vartest set OsIndications 7 0300000000000000
 expect fs0:\>
 send reset -c
 expect [boot] OsIndications asks for firmware setup
-expect [boot] firmware setup was asked, but there is no setup app
+expect [boot] the apps volume has no \EFI\apps\fwsetup.efi
+expect [boot] no setup app
 expect fs0:\>
 send vartest get OsIndications
 expect OsIndications attributes 0x7 data 0200000000000000
