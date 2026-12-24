@@ -72,7 +72,7 @@ pub fn Server(comptime Transport: type) type {
         /// False until a HELLO with the token, on a transport with a token.
         open: bool,
         decoder: proto.Decoder,
-        payload: [proto.max_payload]u8,
+        payload: [proto.max_payload]u8 align(8),
         frame: [proto.header_len + proto.max_payload + proto.trailer_len]u8,
 
         const Self = @This();
@@ -238,10 +238,14 @@ pub fn Server(comptime Transport: type) type {
                 .ok => |b| b,
                 .err => |f| return .{ .err = f },
             };
-            // One block for each call, so a failure gives the exact block.
+            // The data sits 9 bytes into the frame. A copy to the aligned
+            // payload lets the SD driver use its multi-block path.
+            const data = self.payload[0..req.data.len];
+            @memcpy(data, req.data);
+            if (block.writeBlocks(req.lba, @intCast(count), data)) return .{ .ok = "" };
+            // Write again block by block to find the block that failed.
             for (0..count) |i| {
-                const data = req.data[i * block_size ..][0..block_size];
-                if (!block.writeBlocks(req.lba + i, 1, data))
+                if (!block.writeBlocks(req.lba + i, 1, data[i * block_size ..][0..block_size]))
                     return .{ .err = .{ .code = .io, .lba = req.lba + i, .msg = "write failed" } };
             }
             return .{ .ok = "" };
@@ -333,6 +337,11 @@ const Fake = struct {
 
 const Ram = struct {
     mem: [64 * block_size]u8 = @splat(0),
+    writes: u32 = 0,
+    last_count: u32 = 0,
+    last_addr: usize = 0,
+    /// A write that holds this block fails.
+    bad_lba: ?u64 = null,
 
     fn read(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]u8) bool {
         const self: *Ram = @ptrCast(@alignCast(ctx));
@@ -342,6 +351,10 @@ const Ram = struct {
 
     fn write(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]const u8) bool {
         const self: *Ram = @ptrCast(@alignCast(ctx));
+        self.writes += 1;
+        self.last_count = count;
+        self.last_addr = @intFromPtr(buf);
+        if (self.bad_lba) |bad| if (bad >= lba and bad < lba + count) return false;
         @memcpy(self.mem[lba * block_size ..][0 .. count * block_size], buf[0 .. count * block_size]);
         return true;
     }
@@ -447,6 +460,32 @@ test "a write that is not a multiple of 512 gives ERR 2" {
     const n = (proto.BlkWrite{ .dev = 0, .lba = 0, .data = &data }).write(&payload);
     try expectErr(exchange(request(.blk_write, 1, payload[0..n])), .bad_length);
     try testing.expectEqual(@as(u8, 0), test_ram.mem[0]);
+}
+
+test "a write of many blocks is one aligned call to the device" {
+    setUp();
+    var data: [8 * block_size]u8 = undefined;
+    for (&data, 0..) |*b, i| b.* = @truncate(i);
+    var payload: [9 + data.len]u8 = undefined;
+    const n = (proto.BlkWrite{ .dev = 0, .lba = 3, .data = &data }).write(&payload);
+    const reply = exchange(request(.blk_write, 1, payload[0..n])) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, reply.kind);
+    try testing.expectEqual(@as(u32, 1), test_ram.writes);
+    try testing.expectEqual(@as(u32, 8), test_ram.last_count);
+    try testing.expectEqual(@as(usize, 0), test_ram.last_addr % 4);
+    try testing.expectEqualSlices(u8, &data, test_ram.mem[3 * block_size ..][0..data.len]);
+}
+
+test "a failed write of many blocks gives the first bad block" {
+    setUp();
+    test_ram.bad_lba = 6;
+    var data: [8 * block_size]u8 = @splat(0x5a);
+    var payload: [9 + data.len]u8 = undefined;
+    const n = (proto.BlkWrite{ .dev = 0, .lba = 3, .data = &data }).write(&payload);
+    const reply = exchange(request(.blk_write, 1, payload[0..n])) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.err, reply.kind);
+    const err = try proto.Err.read(reply.payload);
+    try testing.expectEqual(@as(u64, 6), err.lba);
 }
 
 test "a bad device, a range past the end and a large read give errors" {
