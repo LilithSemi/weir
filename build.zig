@@ -462,6 +462,13 @@ pub fn build(b: *std.Build) void {
     });
     ramdisk_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ramdisk_test_mod })).step);
+    const gpt_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/block/gpt.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    gpt_test_mod.addImport("conduit", conduit_host);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gpt_test_mod })).step);
     const sd_trace_test_mod = b.createModule(.{
         .root_source_file = b.path("src/drivers/sd_trace.zig"),
         .target = b.graph.host,
