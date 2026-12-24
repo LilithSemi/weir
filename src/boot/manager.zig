@@ -17,12 +17,14 @@ const var_store = @import("../var/store.zig");
 const rt = @import("../uefi/rt.zig");
 const uefi = @import("../uefi/uefi.zig");
 const initrd = @import("../uefi/initrd.zig");
+const appvol = @import("../uefi/appvol.zig");
 const simplefs = @import("../uefi/simplefs.zig");
 const blockio = @import("../uefi/blockio.zig");
 const handledb = @import("../uefi/handledb.zig");
 const console = @import("../console/console.zig");
 const mem = @import("../mem.zig");
 const tpm = @import("../tpm/tpm.zig");
+const config = @import("../config.zig");
 
 // Kernel and initrd read into high RAM, not a small firmware buffer: a NixOS
 // kernel + initramfs are tens of MiB (use -m 2G on QEMU). The layout comes
@@ -112,6 +114,13 @@ fn tryDevice(sd: storage.Device, i: usize, buf: []u8) ?pe.Loaded {
 /// match. Then publish the ESP via Simple File System so the loaded image reads
 /// its files.
 fn publish(sd: storage.Device, part: block.Partition) void {
+    if (config.apps_image) |image| {
+        if (appvol.install(image)) |apps| {
+            uefi.setVolumeReader(apps, appvol.read);
+        } else {
+            console.out.writeAll("[boot] apps image is not valid, no apps volume\n") catch {};
+        }
+    }
     blockio.setBootMedia(@backingInt(sd.kind), sd.base);
     if (handledb.create()) |h| {
         if (simplefs.install(h, part)) {

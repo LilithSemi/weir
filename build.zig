@@ -406,6 +406,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sd_trace_test_mod })).step);
+    const appvol_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/appvol_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = appvol_test_mod })).step);
     const copy_mem_test_mod = b.createModule(.{
         .root_source_file = b.path("src/uefi/copy_mem.zig"),
         .target = b.graph.host,
