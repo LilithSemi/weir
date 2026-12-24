@@ -1,0 +1,10 @@
+# ESC that waits at boot starts the Weir Shell before the other entries. The
+# shell runs once, so it does not come again at the end.
+timeout 60
+expect [sbi] self-test
+byte 1b
+expect [boot] ESC is waiting, the Weir Shell goes first
+expect Weir Shell
+expect [boot] the image returned
+expect [boot] boot manager
+expect [weir] no bootable payload found

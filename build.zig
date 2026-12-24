@@ -25,6 +25,30 @@ fn genLd(
     return out;
 }
 
+const AppBuild = struct {
+    elf2efi: *std.Build.Step.Compile,
+    target: std.Build.ResolvedTarget,
+    uefi: *std.Build.Module,
+
+    /// Builds the app at `root` and gives its PE file.
+    fn efi(app: AppBuild, b: *std.Build, name: []const u8, root: std.Build.LazyPath) std.Build.LazyPath {
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = root,
+                .target = app.target,
+                .optimize = .ReleaseSmall,
+                .imports = &.{.{ .name = "uefi", .module = app.uefi }},
+            }),
+        });
+        exe.pie = true;
+        exe.entry = .{ .symbol_name = "EfiMain" };
+        const convert = b.addRunArtifact(app.elf2efi);
+        convert.addFileArg(exe.getEmittedBin());
+        return convert.addOutputFileArg(b.fmt("{s}.efi", .{name}));
+    }
+};
+
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
@@ -153,39 +177,29 @@ pub fn build(b: *std.Build) void {
     const pack_apps = b.addRunArtifact(appfs_pack);
     const apps_image = pack_apps.addOutputFileArg("weir-apps.img");
     var app_count: usize = 0;
-    {
-        // Zig cannot link a riscv64 PE. The apps link as a static PIE in ELF
-        // form, and elf2efi writes the PE.
-        const elf2efi = b.addExecutable(.{
+    // Zig cannot link a riscv64 PE. The apps link as a static PIE in ELF form,
+    // and elf2efi writes the PE.
+    const app_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .uefi, .ofmt = .elf });
+    const app_build: AppBuild = .{
+        .elf2efi = b.addExecutable(.{
             .name = "elf2efi",
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tools/elf2efi.zig"),
                 .target = b.graph.host,
                 .optimize = .ReleaseSafe,
             }),
-        });
-        const app_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .uefi, .ofmt = .elf });
-        const app_uefi = b.dependency("uefi", .{
+        }),
+        .target = app_target,
+        .uefi = b.dependency("uefi", .{
             .target = app_target,
             .optimize = .ReleaseSmall,
-        }).module("uefi");
+        }).module("uefi"),
+    };
+    {
         for (app_names) |name| {
             if (name.len == 0) continue;
-            const app = b.addExecutable(.{
-                .name = name,
-                .root_module = b.createModule(.{
-                    .root_source_file = b.path(b.fmt("apps/{s}/main.zig", .{name})),
-                    .target = app_target,
-                    .optimize = .ReleaseSmall,
-                    .imports = &.{.{ .name = "uefi", .module = app_uefi }},
-                }),
-            });
-            app.pie = true;
-            app.entry = .{ .symbol_name = "EfiMain" };
             const efi_name = b.fmt("{s}.efi", .{name});
-            const convert = b.addRunArtifact(elf2efi);
-            convert.addFileArg(app.getEmittedBin());
-            const efi = convert.addOutputFileArg(efi_name);
+            const efi = app_build.efi(b, name, b.path(b.fmt("apps/{s}/main.zig", .{name})));
             pack_apps.addArg(b.fmt("EFI\\apps\\{s}", .{efi_name}));
             pack_apps.addFileArg(efi);
             const install_app = b.addInstallFileWithDir(efi, .{ .custom = "apps" }, efi_name);
@@ -274,7 +288,8 @@ pub fn build(b: *std.Build) void {
         .root_module = mod,
     });
     exe.entry = .{ .symbol_name = "_start" };
-    exe.setLinkerScript(genLd(b, ld_gen, dtb_path, if (rt_selftest) "main-rt-selftest" else "main", null));
+    const main_ld = genLd(b, ld_gen, dtb_path, if (rt_selftest) "main-rt-selftest" else "main", null);
+    exe.setLinkerScript(main_ld);
 
     // The linked ELF (for debugging and inspection).
     const install_elf = b.addInstallBinFile(exe.getEmittedBin(), "weir-firmware.elf");
@@ -496,6 +511,31 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const qemu_test_step = b.step("qemu-test", "Run the console scripts in test/qemu under QEMU");
+
+    // return.script runs on a firmware whose apps volume has a test shell
+    // that starts argtest. The rest of that firmware is the default build.
+    const return_pack = b.addRunArtifact(appfs_pack);
+    const return_apps = return_pack.addOutputFileArg("weir-return-apps.img");
+    return_pack.addArg("EFI\\apps\\shell.efi");
+    return_pack.addFileArg(app_build.efi(b, "return_shell", b.path("test/qemu/return_shell.zig")));
+    return_pack.addArg("EFI\\apps\\argtest.efi");
+    return_pack.addFileArg(app_build.efi(b, "argtest", b.path("apps/argtest/main.zig")));
+    const return_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    var imports = mod.import_table.iterator();
+    while (imports.next()) |entry| {
+        if (!std.mem.eql(u8, entry.key_ptr.*, "weir_apps")) return_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    }
+    return_mod.addAnonymousImport("weir_apps", .{ .root_source_file = return_apps });
+    const return_exe = b.addExecutable(.{ .name = "weir-return-test", .root_module = return_mod });
+    return_exe.entry = .{ .symbol_name = "_start" };
+    return_exe.setLinkerScript(main_ld);
+    const return_bin = return_exe.addObjCopy(.{ .format = .binary });
+
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
             std.debug.panic("cannot open test/qemu: {t}", .{err});
@@ -512,9 +552,18 @@ pub fn build(b: *std.Build) void {
             }
         }.lessThan);
         for (names.items) |name| {
+            const on_return_bin = std.mem.eql(u8, name, "return.script");
+            // These scripts boot the Weir Shell. The test firmware also takes
+            // has_apps from this build.
+            const needs_apps = for ([_][]const u8{ "boot.script", "esc.script", "other_key.script", "return.script" }) |s| {
+                if (std.mem.eql(u8, name, s)) break true;
+            } else false;
+            if (needs_apps and app_count == 0) {
+                continue;
+            }
             const run_script = b.addRunArtifact(qemu_console);
             run_script.addArg("qemu-system-riscv64");
-            run_script.addFileArg(bin.getOutput());
+            run_script.addFileArg(if (on_return_bin) return_bin.getOutput() else bin.getOutput());
             run_script.addFileArg(b.path(b.fmt("test/qemu/{s}", .{name})));
             qemu_test_step.dependOn(&run_script.step);
         }

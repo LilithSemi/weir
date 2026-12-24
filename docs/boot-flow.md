@@ -50,6 +50,11 @@ The firmware builds the UEFI environment: the System Table, the Boot and Runtime
 Services, and the configuration table with the ACPI, SMBIOS, and device-tree
 pointers. See [uefi.md](uefi.md).
 
+If an ESC byte (0x1b) waits on the console at this point, the Weir Shell starts
+first. Weir does not wait for a key. It reads one byte and drops it, also when
+it is ESC, so the shell does not get it as its first key. Weir drops any other
+byte and keeps the normal order.
+
 It then tries the boot sources in priority order:
 
 1. The boot manager, which finds an ESP, mounts FAT, and honours the boot
@@ -58,11 +63,21 @@ It then tries the boot sources in priority order:
    A build with the netboot adds a disk image from a server to the block
    devices when no other device has a bootable image. See
    [netboot.md](netboot.md).
-2. An embedded PE application.
-3. An embedded S-mode ELF payload.
+2. A PE image at sector 0 of a disk.
+3. An embedded PE application.
+4. An embedded S-mode ELF payload.
+5. The Weir Shell, `\EFI\apps\shell.efi` on the embedded apps volume, when it
+   did not run first. Weir turns console input on before it starts the shell.
 
 The firmware loads the chosen image and enters it in S-mode, with the boot hart
-ID and the device-tree pointer. If no source works, it halts.
+ID and the device-tree pointer. An EFI image that returns from its entry or
+calls Exit, before ExitBootServices, comes back to Weir. Weir then clears the
+UEFI state and goes on with the next entry. This is also true for a PE image
+from sector 0 and the embedded PE application.
+On a device, a returned image goes on to the next choice on the same device
+(see [Where Weir looks](#where-weir-looks)). After ExitBootServices, a return
+causes a shutdown. A return of an ELF payload also causes a shutdown. If no
+entry is left, Weir halts.
 
 ## Boot a kernel from an extlinux file
 

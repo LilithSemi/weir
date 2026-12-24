@@ -3,7 +3,9 @@
 //! Mounts the ESP (GPT, or whole disk as a bare filesystem) and resolves what to
 //! boot: the BootOrder / Boot#### EFI variables if present, else a kernel from
 //! an extlinux configuration, else the removable-media fallback path
-//! \EFI\BOOT\BOOTRISCV64.EFI. The chosen PE is handed to the PE loader.
+//! \EFI\BOOT\BOOTRISCV64.EFI. The chosen PE is handed to the PE loader. An
+//! image that returns goes on to the next of these entries. The last entry is
+//! the Weir Shell on the apps volume.
 
 const std = @import("std");
 const storage = @import("../block/storage.zig");
@@ -57,41 +59,48 @@ const GLOBAL_GUID = [16]u8{
 
 const FALLBACK_PATH = "\\EFI\\BOOT\\BOOTRISCV64.EFI";
 
-// loadBootImage() sets dev before findEsp reads it. block.Device is a vtable, so
+// tryDevice() sets dev before findEsp reads it. block.Device is a vtable, so
 // zero-init would leave null function pointers.
 var dev: block.Device = undefined; // zippy:ignore unsafe_undefined
 
-/// Walk every block device in boot order and load the first bootable image.
-/// Returns null when no device holds one.
-pub fn loadBootImage() ?pe.Loaded {
-    return loadBootImageFrom(0);
-}
+/// The next boot entry: a device and the first source on it to try.
+pub const Cursor = struct {
+    device: usize = 0,
+    source: Source = .boot_order,
 
-/// The same, without the devices before the index `first`.
-pub fn loadBootImageFrom(first: usize) ?pe.Loaded {
+    pub const Source = enum { boot_order, extlinux, fallback };
+};
+
+/// Walk the block devices from `at` and load the first bootable image. On
+/// success `at` names the entry after the image, so a returned image goes on
+/// from there. Returns null when no device holds one.
+pub fn loadNext(at: *Cursor) ?pe.Loaded {
     const buf = staging(mem.kernel_read_base, mem.kernel_read_size);
     if (!storage.init()) {
         console.out.writeAll("[boot] no block device found\n") catch {};
         return null;
     }
 
-    for (storage.devices(), 0..) |sd, i| {
-        if (i < first) continue;
-        if (tryDevice(sd, i, buf)) |loaded| return loaded;
+    const devices = storage.devices();
+    while (at.device < devices.len) {
+        const i = at.device;
+        if (tryDevice(devices[i], i, buf, at)) |loaded| return loaded;
         console.out.print(
             "[boot] device {d} has no bootable image, trying the next\n",
             .{i},
         ) catch {};
+        at.* = .{ .device = i + 1 };
     }
     console.out.writeAll("[boot] no device held a bootable image\n") catch {};
     return null;
 }
 
-/// Try to load a bootable image from `sd` (device index `i`, for logs). Mount the
-/// ESP, resolve the boot target, and read it. Returns null to let the caller try
-/// the next device. Weir measures and publishes only once it commits to a device,
-/// so a device it skips leaves no trace in the TPM.
-fn tryDevice(sd: storage.Device, i: usize, buf: []u8) ?pe.Loaded {
+/// Try to load a bootable image from `sd` (device index `i`, for logs), from
+/// the source `at` names. Mount the ESP, resolve the boot target, and read it.
+/// Returns null to let the caller try the next device. Weir measures and
+/// publishes only once it commits to a device, so a device it skips leaves no
+/// trace in the TPM.
+fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?pe.Loaded {
     dev = sd.dev;
 
     const part = gpt.findEsp(&dev) orelse blk: {
@@ -103,10 +112,46 @@ fn tryDevice(sd: storage.Device, i: usize, buf: []u8) ?pe.Loaded {
         return null;
     };
 
-    var path_buf: [256]u8 = undefined;
-    if (bootEntryPath(&path_buf)) |path| return loadEfiFile(sd, i, part, filesystem, path, buf);
-    if (loadExtlinux(sd, part, filesystem, buf)) |loaded| return loaded;
+    if (at.source == .boot_order) {
+        var path_buf: [256]u8 = undefined;
+        if (bootEntryPath(&path_buf)) |path| {
+            at.source = .extlinux;
+            return loadEfiFile(sd, i, part, filesystem, path, buf);
+        }
+    }
+    if (at.source != .fallback) {
+        at.source = .fallback;
+        if (loadExtlinux(sd, part, filesystem, buf)) |loaded| return loaded;
+    }
+    at.* = .{ .device = i + 1 };
     return loadEfiFile(sd, i, part, filesystem, FALLBACK_PATH, buf);
+}
+
+const shell_path = "\\EFI\\apps\\shell.efi";
+
+/// Load the Weir Shell from the apps volume and make that volume the boot
+/// device. Returns null, after a log line, when there is no shell.
+pub fn loadShell() ?pe.Loaded {
+    const image = config.apps_image orelse return null;
+    const apps = appvol.install(image) orelse {
+        console.out.writeAll("[boot] apps image is not valid, no Weir Shell\n") catch {};
+        return null;
+    };
+    uefi.setVolumeReader(apps, appvol.read);
+    var bytes: []const u8 = &.{};
+    if (!appvol.read(shell_path, &bytes)) {
+        console.out.writeAll("[boot] the apps volume has no " ++ shell_path ++ "\n") catch {};
+        return null;
+    }
+    const loaded = pe.load(bytes) catch |e| {
+        console.err.print("[boot] Weir Shell: PE load failed: {s}\n", .{@errorName(e)}) catch {};
+        return null;
+    };
+    console.out.print("[boot] Weir Shell: {s} from the apps volume, {d} bytes\n", .{ shell_path, bytes.len }) catch {};
+    uefi.setBootDevice(apps);
+    tpm.measure(tpm.PCR_BOOT_CONFIG, shell_path, "boot path");
+    tpm.measure(tpm.PCR_BOOT_LOADER, bytes, "boot loader");
+    return loaded;
 }
 
 /// Name the disk in the device path after the real boot media (controller kind

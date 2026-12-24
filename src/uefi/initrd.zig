@@ -102,6 +102,12 @@ pub fn install(initrd: []const u8) void {
     handle = h;
 }
 
+/// Forget the initrd. Call after a handle database reset.
+pub fn reset() void {
+    data = &[_]u8{};
+    handle = null;
+}
+
 /// The physical region the live initrd occupies, or null if none is installed.
 /// The memory map reserves it and the page allocator skips it, so the OS cannot
 /// allocate over the initrd before the stub has fetched it via LoadFile2.

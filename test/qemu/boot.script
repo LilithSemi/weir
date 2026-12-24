@@ -1,4 +1,8 @@
-# Boot with no disk. The firmware prints its banner and halts.
+# Boot with no disk. Nothing else boots, so the firmware starts the Weir Shell.
+# The shell stub returns, and the boot manager has no entry left.
 timeout 60
 expect RISC-V firmware
+expect [boot] Weir Shell
+expect Weir Shell
+expect [boot] the image returned
 expect [weir] no bootable payload found

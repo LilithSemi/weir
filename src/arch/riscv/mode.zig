@@ -6,6 +6,8 @@ const clint = @import("clint.zig");
 const console = @import("../../console/console.zig");
 const mem = @import("../../mem.zig");
 const soc = @import("soc");
+const std = @import("std");
+const image_ctx = @import("../../uefi/image_ctx.zig");
 
 // Per-hart S-mode stacks for the payload. The firmware boot stack is small and
 // shared with the M-mode trap path. So the handoff switches to a clean 1 MiB
@@ -85,6 +87,77 @@ export fn weirPayloadReturn() callconv(.c) noreturn {
           [eid] "{a7}" (@as(usize, 0x53525354)),
         : .{ .memory = true });
     cpu.halt();
+}
+
+// The M-mode call into runSupervisor. The SBI image returned call comes back
+// from it, until ExitBootServices.
+var return_ctx: image_ctx.Context = undefined; // zippy:ignore unsafe_undefined
+var returnable = false;
+var return_hart: usize = 0;
+// The ecall of the image returned call, in uefi.zig.
+extern const weir_image_returned_ecall: u8;
+
+const Entry = struct { entry: usize, a0: usize, a1: usize };
+var next_entry: Entry = .{ .entry = 0, .a0 = 0, .a1 = 0 };
+
+// The hart state before the first entry. A later entry starts from it again.
+const HartState = struct { mstatus: usize, mie: usize, sie: usize, sscratch: usize, satp: ?usize };
+var first_state: ?HartState = null;
+
+const MIP_SSIP: usize = 1 << 1;
+const MIP_STIP: usize = 1 << 5;
+
+/// Drop to S-mode at `entry` as enterSupervisor does. The SBI image returned
+/// call from that S-mode code returns here with its status. The hart then
+/// has the state it had before the first entry.
+pub fn runSupervisor(entry: usize, a0: usize, a1: usize) usize {
+    if (first_state == null) first_state = .{
+        .mstatus = csr.read("mstatus"),
+        .mie = csr.read("mie"),
+        .sie = csr.read("sie"),
+        .sscratch = csr.read("sscratch"),
+        .satp = if (csrImplemented("satp")) csr.read("satp") else null,
+    };
+    next_entry = .{ .entry = entry, .a0 = a0, .a1 = a1 };
+    return_hart = csr.read("mhartid");
+    returnable = true;
+    const status = image_ctx.call(&return_ctx, @intFromPtr(&enterNext), null, @ptrCast(&next_entry));
+    returnable = false;
+
+    // The trap vector set mscratch to the top of the trap stack before the
+    // SBI call, so the trap path needs no repair.
+    const s = first_state.?;
+    csr.write("mstatus", s.mstatus);
+    csr.write("mie", s.mie);
+    csr.write("sie", s.sie);
+    csr.write("sscratch", s.sscratch);
+    if (s.satp) |satp| csr.write("satp", satp);
+    csr.clear("mip", MIP_SSIP | MIP_STIP);
+    if (clint.sstc) csr.write("stimecmp", std.math.maxInt(usize));
+    asm volatile ("sfence.vma" ::: .{ .memory = true });
+    return status;
+}
+
+fn enterNext(_: ?*anyopaque, e: *const Entry) callconv(.c) noreturn {
+    enterSupervisor(e.entry, e.a0, e.a1);
+}
+
+/// The SBI image returned call. From the ecall of runFirst in S-mode on the
+/// hart of runSupervisor, before ExitBootServices, it returns `status` from
+/// runSupervisor. Else it returns, and the SBI denies the call.
+pub fn imageReturned(status: usize) void {
+    if (!returnable) return;
+    if (csr.read("mstatus") & MSTATUS_MPP_MASK != MSTATUS_MPP_S) return;
+    if (csr.read("mhartid") != return_hart) return;
+    // In the trap handler mepc still points at the ecall.
+    if (csr.read("mepc") != @intFromPtr(&weir_image_returned_ecall)) return;
+    returnable = false;
+    image_ctx.restore(&return_ctx, status);
+}
+
+/// Closes the image returned call. ExitBootServices calls it from S-mode.
+pub fn endImageReturn() void {
+    returnable = false;
 }
 
 /// Runtime-probe whether CSR `name` is implemented on this hart.

@@ -13,6 +13,7 @@ const ipi_mailbox = @import("ipi.zig");
 const vars = @import("vars.zig");
 const rt_abi = @import("../var/rt_abi.zig");
 const reset = @import("reset.zig");
+const mode = @import("../arch/riscv/mode.zig");
 
 // Extension IDs.
 const EID_LEGACY_PUTCHAR = 0x01;
@@ -39,7 +40,8 @@ const MIP_STIP: usize = 1 << 5; // supervisor timer pending
 const SBI_SUCCESS: usize = 0;
 pub const SBI_ERR_NOT_SUPPORTED: usize = errCode(-2);
 const SBI_ERR_INVALID_PARAM: usize = errCode(-3);
-// The variable call is in use on another hart: busy, try again.
+// The variable call is in use on another hart, or the image returned call
+// does not come from the first image.
 pub const SBI_ERR_DENIED: usize = errCode(-4);
 pub const SBI_ERR_INVALID_ADDRESS: usize = errCode(-5);
 
@@ -68,7 +70,7 @@ pub fn dispatch(eid: usize, fid: usize, args: [6]usize) Ret {
         EID_RFENCE => rfence(fid, args),
         EID_HSM => hartStateMgmt(fid, args),
         EID_DBCN => dbcn(fid, args),
-        rt_abi.eid => variables(fid, args),
+        rt_abi.eid => vendor(fid, args),
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };
 }
@@ -201,10 +203,16 @@ fn probe(eid: usize) usize {
     };
 }
 
-/// Firmware specific variable call. a0 holds the address of the request block.
-fn variables(fid: usize, args: [6]usize) Ret {
+/// The Weir firmware calls. The variable call takes the address of the request
+/// block in a0. The image returned call takes the status of the first EFI image
+/// in a0, and comes back only when it is denied.
+fn vendor(fid: usize, args: [6]usize) Ret {
     return switch (fid) {
         rt_abi.fid_call => vars.call(args[0]),
+        rt_abi.fid_image_returned => {
+            mode.imageReturned(args[0]);
+            return .{ .err = SBI_ERR_DENIED };
+        },
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };
 }

@@ -1,0 +1,9 @@
+# A byte that is not ESC is dropped, and the normal order runs. The shell
+# comes last, after the boot manager.
+timeout 60
+expect [sbi] self-test
+byte 78
+expect [boot] boot manager
+expect [boot] Weir Shell
+expect [boot] the image returned
+expect [weir] no bootable payload found

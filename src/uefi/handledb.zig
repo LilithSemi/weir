@@ -45,6 +45,12 @@ pub fn create() ?*Handle {
     return null;
 }
 
+/// Free every handle.
+pub fn reset() void {
+    for (&handles) |*h| h.used = false;
+    inited = true;
+}
+
 /// Free a handle that `create` gave out, with all its protocols.
 pub fn destroy(h: *Handle) void {
     std.debug.assert(isValid(h));

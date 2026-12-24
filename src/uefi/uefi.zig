@@ -35,6 +35,10 @@ const images = @import("images.zig");
 const image_ctx = @import("image_ctx.zig");
 const timer = @import("timer.zig");
 const devpath = @import("devpath.zig");
+const builtin = @import("builtin");
+const appvol = @import("appvol.zig");
+const mode = @import("../arch/riscv/mode.zig");
+const rt_abi = @import("../var/rt_abi.zig");
 
 const Status = uefi.Status;
 const tables = uefi.tables;
@@ -777,6 +781,8 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     // The application takes over the machine. Only the variable services stay.
     // A second call does the same work again, so a retry is safe.
     rt.seal();
+    // From here the first image cannot go back to the boot manager.
+    mode.endImageReturn();
     const info = @typeInfo(tables.RuntimeServices).@"struct";
     inline for (info.field_names, info.field_types) |name, field_type| {
         if (comptime @typeInfo(field_type) == .pointer and !rt.keepsAtRuntime(name)) {
@@ -798,6 +804,49 @@ fn restoreTpl(old_tpl: usize) callconv(.c) void {
 
 extern fn weirPayloadReturn() callconv(.c) noreturn;
 
+// The SBI image returned call of the first image. M-mode accepts the call only
+// from the ecall at weir_image_returned_ecall.
+comptime {
+    if (builtin.cpu.arch == .riscv64) asm (std.fmt.comptimePrint(
+            \\.pushsection .text.weir_image_returned, "ax", @progbits
+            \\.balign 4
+            \\.globl weir_image_returned
+            \\.type weir_image_returned, @function
+            \\weir_image_returned:
+            \\  li a6, {d}
+            \\  li a7, {d}
+            \\.globl weir_image_returned_ecall
+            \\weir_image_returned_ecall:
+            \\  ecall
+            \\  ret
+            \\.size weir_image_returned, . - weir_image_returned
+            \\.popsection
+        , .{ rt_abi.fid_image_returned, rt_abi.eid }));
+}
+
+extern fn weir_image_returned(status: usize) callconv(.c) usize;
+
+// The call that runFirst made into the first image.
+var first_ctx: image_ctx.Context = undefined; // zippy:ignore unsafe_undefined
+var first_entry: usize = 0;
+var first_running = false;
+
+/// Sets the entry that runFirst calls.
+pub fn setFirstImage(entry: usize) void {
+    first_entry = entry;
+}
+
+/// The S-mode entry of the first image. It calls the image, and a return or
+/// an Exit gives the status to the boot manager in M-mode through the SBI.
+/// After ExitBootServices M-mode refuses the call, and Weir asks for a shutdown.
+pub fn runFirst(image: uefi.Handle, table: *anyopaque) callconv(.c) noreturn {
+    first_running = true;
+    const status = image_ctx.call(&first_ctx, first_entry, image, table);
+    first_running = false;
+    _ = weir_image_returned(status);
+    weirPayloadReturn();
+}
+
 /// Exit: return from the StartImage call of the running image, with `status`
 /// and the exit data. The data is pool memory that the StartImage caller frees.
 fn exitApp(
@@ -810,7 +859,10 @@ fn exitApp(
     const h: *handledb.Handle = @ptrCast(@alignCast(image));
     // The first image has no StartImage call to return to. Its Exit does what
     // a return from its entry does.
-    if (loaded_images.current == null and image == imageHandle()) weirPayloadReturn();
+    if (loaded_images.current == null and image == imageHandle()) {
+        if (first_running) image_ctx.restore(&first_ctx, status);
+        weirPayloadReturn();
+    }
     const slot = loaded_images.exiting(h) orelse return @backingInt(Status.invalid_parameter);
     // Exit data comes with an error status only.
     const keep_data = status != ok and data != null;
@@ -1082,11 +1134,15 @@ fn fillKeys() void {
     key_len += console.readInto(key_buf[key_len..]);
 }
 
-/// True when a key byte waits. It reads at most one UART byte, also with key
-/// input off, and keeps it in the FIFO for ReadKeyStroke.
-pub fn keyWaiting() bool {
-    if (key_len == 0) key_len = console.readInto(key_buf[0..1]);
-    return key_len > 0;
+/// True when the first waiting byte is ESC. It reads at most one UART byte,
+/// also with key input off, and drops it, so a shell does not get it as a key.
+pub fn escWaiting() bool {
+    var byte: [1]u8 = undefined;
+    if (key_len > 0) {
+        byte[0] = key_buf[0];
+        dropKeys(1);
+    } else if (console.readInto(&byte) == 0) return false;
+    return byte[0] == 0x1b;
 }
 
 /// Drop the first `n` bytes of the FIFO once a key consumes them.
@@ -1318,6 +1374,25 @@ fn fixCrc(comptime T: type, hdr: *tables.TableHeader, table: *const T) void {
 // returns null here.
 fn addProtocol(handle: ?*handledb.Handle, guid: *const uefi.Guid, iface: *anyopaque) void {
     _ = handledb.install(handle, guid, iface); // zippy:ignore discarded_error
+}
+
+/// Drops what the boot sources and the last first image left: every handle,
+/// the loaded images, the boot device, the apps volume reader, the load
+/// options and the key input. The next prepare builds the tables again.
+pub fn reset() void {
+    handledb.reset();
+    appvol.reset();
+    initrd.reset();
+    display.reset();
+    loaded_images.reset();
+    image_handle = null;
+    boot_device = null;
+    reader_volume = null;
+    volume_reader = null;
+    load_options = &cmdline;
+    key_input = false;
+    key_len = 0;
+    in_timer_notify = false;
 }
 
 /// Build the EFI System Table and return its address (passed to the app in a1).

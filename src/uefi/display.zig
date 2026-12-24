@@ -67,6 +67,11 @@ pub fn setup(pages: *page_alloc.PageAllocator, memory_pool: *page_alloc.Pool) vo
     }
 }
 
+/// Forget the protocol handles. Call after a handle database reset.
+pub fn reset() void {
+    for (&states) |*state| state.installed = false;
+}
+
 const tag: page_alloc.Tag = .{ .kind = .reserved, .owner = .firmware };
 
 fn stateOf(protocol: *const Gop) ?*State {

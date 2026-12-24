@@ -71,6 +71,11 @@ pub fn install(image: []const u8) ?*handledb.Handle {
     return h;
 }
 
+/// Forget the volume handle. Call after a handle database reset.
+pub fn reset() void {
+    installed = null;
+}
+
 fn mount(image: []const u8) bool {
     volume = format.parse(image) catch return false;
     for (&handles) |*h| h.used = false;

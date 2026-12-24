@@ -16,6 +16,7 @@ const conduit = @import("conduit");
 const var_store = @import("var/store.zig");
 const time = @import("time.zig");
 const manager = @import("boot/manager.zig");
+const privilege = @import("arch/riscv/mode.zig");
 const uefi = @import("uefi/uefi.zig");
 const initrd = @import("uefi/initrd.zig");
 const rt_selftest = @import("uefi/rt_selftest.zig");
@@ -488,35 +489,64 @@ fn patchMemorySize(tree: []u8) void {
     console.out.print("[fdt] memory size set to {d} MiB\n", .{size >> 20}) catch {};
 }
 
-/// Load a PE EFI application and enter it under an EFI System Table. The kernel
-/// stub reads the DTB and boot hartid through the table, so they are published
-/// there.
-fn enterPe(image: []const u8, hartid: usize, dtb: usize) ?Handoff {
+/// Load a PE EFI application and run it as the first image. Returns when the
+/// load fails or the image returns.
+fn runPe(image: []const u8, hartid: usize, dtb: usize) void {
     tpm.measure(tpm.PCR_BOOT_LOADER, image, "boot loader");
     const loaded = pe.load(image) catch |err| {
         console.err.print("[uefi] PE load failed: {s}\n", .{@errorName(err)}) catch {};
-        return null;
+        return;
     };
-    const table = uefi.prepare(stableDtb(dtb), hartid, loaded.base, loaded.size);
+    runFirst(loaded, hartid, dtb);
+}
+
+/// The tree for the next first image. An embedded tree is copied again, so a
+/// change by an image that returned does not reach the next entry. A tree from
+/// the previous stage can be under the staging buffers by now, so the first
+/// copy stays.
+fn entryDtb(copy: usize) usize {
+    if (config.dtb) |tree| return stableDtb(@intFromPtr(tree.ptr));
+    return copy;
+}
+
+/// Enter a loaded image in S-mode under an EFI System Table. The kernel stub
+/// reads the DTB and boot hartid through the table, so they are published
+/// there. A return or an Exit of the image comes back here, and Weir clears
+/// the UEFI state for the next entry.
+fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
+    const table = uefi.prepare(entryDtb(dtb), hartid, loaded.base, loaded.size);
     console.out.print(
         "[uefi] PE entry @ {x} (base {x}, {d} bytes), system table @ {x}\n",
         .{ loaded.entry, loaded.base, loaded.size, table },
     ) catch {};
-    return .{ .entry = loaded.entry, .a0 = @intFromPtr(uefi.imageHandle()), .a1 = table };
+    uefi.setFirstImage(loaded.entry);
+    const status = privilege.runSupervisor(@intFromPtr(&uefi.runFirst), @intFromPtr(uefi.imageHandle()), table);
+    console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
+    uefi.reset();
+    if (config.initrd) |img| initrd.install(img);
+}
+
+/// Run the Weir Shell from the apps volume with key input on.
+fn runShell(hartid: usize, dtb: usize) void {
+    const loaded = manager.loadShell() orelse return;
+    uefi.setKeyInput(true);
+    runFirst(loaded, hartid, dtb);
 }
 
 // Cap on a raw disk image read into high RAM. A bare boot PE is small; this
 // bounds the read off a slow card and reuses the boot manager's staging region.
 const raw_image_max: usize = @min(16 << 20, mem.kernel_read_size);
 
-/// Load a PE that sits as a bare image at sector 0, with no ESP or filesystem.
-/// It walks the same device-tree storage list the boot manager uses, so a virtio
-/// disk, a native SD host, and an SD card in SPI mode all get the same try. It is
-/// not tied to one transport. Returns null when no device holds a raw PE.
-fn loadRawImage(hartid: usize, dtb: usize) ?Handoff {
-    if (!storage.init()) return null;
+/// Run each PE that sits as a bare image at sector 0, with no ESP or
+/// filesystem. It walks the same device-tree storage list the boot manager
+/// uses, so a virtio disk, a native SD host, and an SD card in SPI mode all get
+/// the same try. It is not tied to one transport. Returns false when no device
+/// holds a raw PE.
+fn runRawImages(hartid: usize, dtb: usize) bool {
+    if (!storage.init()) return false;
     const room = if (mem.kernel_read_base < mem.usable_end) mem.usable_end - mem.kernel_read_base else 0;
     const buf = @as([*]u8, @ptrFromInt(mem.kernel_read_base))[0..@min(raw_image_max, room)];
+    var found = false;
     for (storage.devices(), 0..) |d, i| {
         // Read sector 0 and check the DOS/PE 'MZ' magic before Weir reads a whole
         // image off a slow card.
@@ -532,13 +562,14 @@ fn loadRawImage(hartid: usize, dtb: usize) ?Handoff {
         }
         const n: usize = @intCast(sectors * 512);
         console.out.print("[loader] device {d}: raw PE image, {d} bytes\n", .{ i, n }) catch {};
-        if (enterPe(buf[0..n], hartid, dtb)) |h| return h;
+        found = true;
+        runPe(buf[0..n], hartid, dtb);
     }
-    return null;
+    return found;
 }
 
-/// No bootable payload exists, or the one found failed to load. There is no
-/// built-in fallback, so report it and park the hart.
+/// No boot entry is left: nothing booted, and the Weir Shell is not there or
+/// it returned. Report it and park the hart.
 fn noBoot() noreturn {
     console.err.writeAll("[weir] no bootable payload found, halting\n") catch {};
     cpu.halt();
@@ -651,10 +682,6 @@ fn traceSdRead(index: u8, lba: u64, count: u8, out: []u8) ?usize {
     return sd_trace.runRead(target.base, target.rca, target.card_addr, count, out);
 }
 
-/// Resolve the S-mode handoff, either a UEFI app under an EFI System Table or
-/// an ELF payload. Weir tries the boot sources in priority order. A boot manager
-/// that finds nothing falls back to an embedded payload. If every source fails,
-/// halt. See noBoot.
 /// Reads the netboot disk image and adds it to the block devices. Gives the
 /// index of the new device.
 fn netbootDisk() ?usize {
@@ -662,6 +689,10 @@ fn netbootDisk() ?usize {
     return storage.addRam(dev, netboot.region().?.base, config.netboot_first);
 }
 
+/// Run the boot sources in priority order. An EFI image runs under an EFI
+/// System Table, and when it returns Weir goes on to the next entry. Returns
+/// the S-mode handoff of an ELF payload or the runtime self-test. When nothing
+/// else boots, Weir starts the Weir Shell, and then halts. See noBoot.
 pub fn handoff(hartid: usize, dtb: usize) Handoff {
     console.out.writeAll("[weir] handoff: entered\n") catch {};
 
@@ -688,33 +719,41 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
         console.out.writeAll("[rt] self-test: no variable store\n") catch {};
     }
 
+    // Copy the tree first. The boot sources read files into RAM where an
+    // earlier stage could have left it.
+    const dtb_stable = if (dtb_copy_len == 0) dtb_eff else stableDtb(dtb_eff);
+
+    // ESC that waits now asks for the shell before the other entries. Weir
+    // drops any other byte.
+    const shell_first = config.apps_image != null and uefi.escWaiting();
+    if (shell_first) {
+        console.out.writeAll("[boot] ESC is waiting, the Weir Shell goes first\n") catch {};
+        runShell(hartid, dtb_stable);
+    }
+
     if (config.boot_manager) {
         console.out.writeAll(
             "[boot] boot manager: searching the ESP for a bootable EFI app\n",
         ) catch {};
-        // Copy the tree first. The boot manager reads files into RAM where an
-        // earlier stage could have left it.
-        const dtb_stable = stableDtb(dtb_eff);
         if (netboot.enabled and config.netboot_first) _ = netbootDisk();
-        var image = manager.loadBootImage();
-        if (image == null and netboot.enabled and !config.netboot_first) {
-            if (netbootDisk()) |index| image = manager.loadBootImageFrom(index);
-        }
-        if (image) |loaded| {
-            const table = uefi.prepare(dtb_stable, hartid, loaded.base, loaded.size);
-            console.out.print(
-                "[uefi] PE entry @ {x} (base {x}, {d} bytes), system table @ {x}\n",
-                .{ loaded.entry, loaded.base, loaded.size, table },
-            ) catch {};
-            return .{ .entry = loaded.entry, .a0 = @intFromPtr(uefi.imageHandle()), .a1 = table };
+        var at: manager.Cursor = .{};
+        var netboot_left = netboot.enabled and !config.netboot_first;
+        while (true) {
+            if (manager.loadNext(&at)) |loaded| {
+                runFirst(loaded, hartid, dtb_stable);
+                continue;
+            }
+            if (!netboot_left) break;
+            netboot_left = false;
+            at = .{ .device = netbootDisk() orelse break };
         }
         console.out.writeAll("[boot] nothing bootable here, trying the next source\n") catch {};
     }
 
     if (config.disk_boot) {
         console.out.writeAll("[loader] searching storage for a raw boot PE\n") catch {};
-        if (loadRawImage(hartid, dtb_eff)) |h| return h;
-        console.out.writeAll("[loader] no raw boot PE on any disk\n") catch {};
+        if (!runRawImages(hartid, dtb_stable))
+            console.out.writeAll("[loader] no raw boot PE on any disk\n") catch {};
     }
 
     if (config.pe_app) |image| {
@@ -722,7 +761,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
             "[uefi] loading PE/COFF EFI application, {d} bytes\n",
             .{image.len},
         ) catch {};
-        if (enterPe(image, hartid, dtb_eff)) |h| return h;
+        runPe(image, hartid, dtb_stable);
     }
 
     if (config.payload) |image| {
@@ -730,19 +769,20 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
             "[loader] loading embedded S-mode payload, {d} bytes\n",
             .{image.len},
         ) catch {};
-        const entry = elf.load(image) catch |err| {
+        if (elf.load(image)) |entry| {
+            // Hand the payload the same resolved tree (dtb_eff). The raw a1 dtb is a
+            // null or stale FSBL pointer on this SoC, which sent the payload to a bad
+            // address and hung it.
+            console.out.print(
+                "[loader] payload entry @ {x}, dtb @ {x}\n",
+                .{ entry, dtb_eff },
+            ) catch {};
+            return .{ .entry = entry, .a0 = hartid, .a1 = dtb_eff };
+        } else |err| {
             console.err.print("[loader] ELF load failed: {s}\n", .{@errorName(err)}) catch {};
-            noBoot();
-        };
-        // Hand the payload the same resolved tree (dtb_eff). The raw a1 dtb is a
-        // null or stale FSBL pointer on this SoC, which sent the payload to a bad
-        // address and hung it.
-        console.out.print(
-            "[loader] payload entry @ {x}, dtb @ {x}\n",
-            .{ entry, dtb_eff },
-        ) catch {};
-        return .{ .entry = entry, .a0 = hartid, .a1 = dtb_eff };
+        }
     }
 
+    if (!shell_first) runShell(hartid, dtb_stable);
     noBoot();
 }

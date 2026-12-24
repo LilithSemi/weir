@@ -5,6 +5,7 @@
 //! Script commands, one per line:
 //!   expect <text>   wait until the output has the text since the last match
 //!   send <text>     write the text and a carriage return
+//!   byte <hex>      write one byte, such as 1b for ESC
 //!   timeout <s>     set the timeout of the next expect, the default is 30
 //! A line that starts with `#` is a comment.
 //!
@@ -108,6 +109,15 @@ fn runScript(
                 return;
             };
             stdin.writeStreamingAll(io, "\r") catch {
+                failure.* = .{ .reason = "cannot write to qemu", .expected = line };
+                return;
+            };
+        } else if (std.mem.startsWith(u8, line, "byte ")) {
+            const byte = std.fmt.parseInt(u8, line["byte ".len..], 16) catch {
+                failure.* = .{ .reason = "bad byte line", .expected = line };
+                return;
+            };
+            stdin.writeStreamingAll(io, &.{byte}) catch {
                 failure.* = .{ .reason = "cannot write to qemu", .expected = line };
                 return;
             };

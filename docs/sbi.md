@@ -18,7 +18,7 @@ Weir reports SBI specification version 2.0. Its implementation ID is `MWRI`
 | HSM | `0x48534D` | `hart_start`, `hart_stop`, `hart_get_status` |
 | Debug console (DBCN) | `0x4442434E` | `console_write`, `console_read`, `console_write_byte` |
 | System reset (SRST) | `0x53525354` | `system_reset` |
-| Variables | `0x0A575249` | `call` |
+| Weir firmware | `0x0A575249` | variable `call`, image returned |
 | Legacy | `0x01`, `0x02`, `0x08` | `console_putchar`, `console_getchar`, `shutdown` |
 
 The Base extension reads `mvendorid`, `marchid`, and `mimpid` from the machine
@@ -48,9 +48,11 @@ and never sends itself an IPI. HSM parks secondary harts in M-mode until a
 
 ## Variables
 
-The variables extension (EID `0x0A575249`) has one function, `call` (FID 0). It
-runs an EFI variable request on the variable store in M-mode. The UEFI runtime
-stubs make this call. See [uefi.md](uefi.md#runtime-access).
+The Weir firmware extension (EID `0x0A575249`) has two functions. This section
+is about the variable call, `call` (FID 0). For FID 1, see
+[Image returned](#image-returned). The variable call runs an EFI variable
+request on the variable store in M-mode. The UEFI runtime stubs make this call.
+See [uefi.md](uefi.md#runtime-access).
 
 The one argument is the address of the request block. M-mode accepts only the
 address of Weir's own request block, which lies in the EFI runtime data region.
@@ -84,6 +86,32 @@ M-mode share this layout.
 
 The `seal` operation applies the store rules for the time after
 `ExitBootServices`. `ExitBootServices` makes this request.
+
+## Image returned
+
+The image returned function (EID `0x0A575249`, FID 1) gives the status of the
+first EFI image back to the boot manager in M-mode. The first image is the image
+that Weir starts in S-mode itself. The argument in a0 is the status of the
+image. When the image returns from its entry or calls Exit, the S-mode function
+`runFirst` makes this call. M-mode then goes on with the next boot entry. See
+[boot-flow.md](boot-flow.md#stage-3-boot-the-operating-system).
+
+M-mode accepts the call only when all of these are true:
+
+- The call comes from S-mode.
+- The call comes from the hart that started the first image.
+- The `ecall` is the one at `weir_image_returned_ecall` in
+  `src/uefi/uefi.zig`. M-mode compares `mepc` with that address.
+- The first image did not call ExitBootServices.
+
+When it accepts the call, the call does not return. Else the call returns
+`SBI_ERR_DENIED` and M-mode changes nothing. After a denied call from
+`runFirst`, Weir asks for a shutdown.
+
+`probe_extension` gives `vars.supported()` for this EID, so it reports the
+extension only when the board has a variable store. FID 1 works also when the
+probe reports 0. Only Weir's own S-mode code makes the call, and it does not
+probe first.
 
 ## System reset
 

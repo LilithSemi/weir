@@ -1,0 +1,12 @@
+# The test shell runs argtest, which ends with Exit(7). The status comes back
+# to the shell. The shell then calls Exit, and the boot manager goes on. A
+# direct image returned call from the shell is denied (SBI_ERR_DENIED, -4).
+timeout 60
+expect RISC-V firmware
+expect [boot] Weir Shell
+expect return test: direct image returned call gave -4
+expect return test: start argtest
+expect argtest: exit 7
+expect return test: argtest gave 7
+expect [boot] the image returned
+expect [weir] no bootable payload found
