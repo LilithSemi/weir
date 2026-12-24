@@ -61,9 +61,9 @@ also starts the shell first. See [apps.md](apps.md).
 
 It then tries the boot sources in priority order:
 
-1. The boot manager, which finds an ESP, mounts FAT, and honours the boot
-   variables, an extlinux file, or the removable-media fallback. See
-   [Boot a kernel from an extlinux file](#boot-a-kernel-from-an-extlinux-file).
+1. The boot manager. It boots the `Boot####` options, then on each device an
+   extlinux file or the removable-media fallback. See
+   [The boot options](#the-boot-options).
    A build with the netboot adds a disk image from a server to the block
    devices when no other device has a bootable image. See
    [netboot.md](netboot.md).
@@ -79,7 +79,7 @@ calls Exit, before ExitBootServices, comes back to Weir. Weir then clears the
 UEFI state and goes on with the next entry. This is also true for a PE image
 from sector 0 and the embedded PE application.
 On a device, a returned image goes on to the next choice on the same device
-(see [Where Weir looks](#where-weir-looks)). After ExitBootServices, a return
+(see [The boot options](#the-boot-options)). After ExitBootServices, a return
 causes a shutdown. A return of an ELF payload also causes a shutdown. If no
 entry is left, Weir halts.
 
@@ -89,18 +89,34 @@ The boot manager can start a Linux kernel directly from an extlinux
 configuration file, with no boot loader between Weir and the kernel. On a board
 with little RAM, this saves the memory and the time of a boot loader.
 
-### Where Weir looks
+### The boot options
 
-On each device, the boot manager mounts the FAT ESP and tries these choices in
-order:
+The boot manager tries the entries in this order:
 
-1. The file that the `BootOrder` and `Boot####` variables select.
-2. `\extlinux\extlinux.conf`, then `\boot\extlinux\extlinux.conf`.
-3. The removable-media fallback `\EFI\BOOT\BOOTRISCV64.EFI`.
+1. The `Boot####` option that `BootNext` names. Weir deletes `BootNext` before
+   it boots the option, so the option boots once.
+2. Each option in `BootOrder`. Weir skips an option that is not active, and an
+   option that is not in the boot category. An app option starts only from a
+   key, from `BootNext` or from firmware setup.
+3. On each device, `\extlinux\extlinux.conf`, then
+   `\boot\extlinux\extlinux.conf`, then the removable-media fallback
+   `\EFI\BOOT\BOOTRISCV64.EFI`.
 
-When a `Boot####` variable selects a file, Weir uses only that file on this
-device. If the file is missing, Weir goes to the next device. Weir tries the
-extlinux file only when no variable selects a file.
+Before Weir starts a `Boot####` option, it sets `BootCurrent` to the option
+number. The option data becomes the load options of the image. An option with
+no option data gives the image no load options. Thus an `efibootmgr` option
+that starts a Linux image must hold the kernel command line, for example
+`efibootmgr -u 'console=ttyS0 root=...'`. If not, Linux starts with no
+console arguments. When the image returns, Weir deletes `BootCurrent`. Weir
+prints a `[boot]` line with the reason for each option that it skips.
+
+The device path of an option can name:
+
+- A GPT partition, by the unique partition GUID in a Hard Drive node.
+  `efibootmgr` writes this form.
+- A disk, by the device path that Weir gives the disk.
+- The apps volume.
+- Only a file. Weir then uses the first device whose ESP has the file.
 
 When the extlinux entry cannot be used, Weir prints one `[boot] extlinux:` line
 that gives the reason and tries the fallback. When there is no extlinux file,

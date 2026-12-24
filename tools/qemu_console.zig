@@ -10,6 +10,7 @@
 //!                   write the byte again every 10 ms until the text arrives
 //!   exited          wait until QEMU closes its output
 //!   timeout <s>     set the timeout of the next expect, the default is 30
+//!   absent <text>   fail when the text comes before the next expect matches
 //! A line that starts with `#` is a comment.
 //!
 //! On a failed expect the tool prints the last 2 KiB of output and exits 1.
@@ -98,6 +99,7 @@ fn runScript(
     failure: *?Failure,
 ) void {
     var matched: usize = 0;
+    var absent: ?[]const u8 = null;
     var timeout_s: i64 = default_timeout_s;
     var lines = std.mem.splitScalar(u8, script, '\n');
     while (lines.next()) |raw| {
@@ -167,8 +169,11 @@ fn runScript(
                 failure.* = .{ .reason = reason, .expected = "the end of the output" };
                 return;
             }
+        } else if (std.mem.startsWith(u8, line, "absent ")) {
+            absent = line["absent ".len..];
         } else if (std.mem.startsWith(u8, line, "expect ")) {
             const text = line["expect ".len..];
+            const before = matched;
             const result = expect(io, multi, &matched, text, .{ .duration = .{
                 .raw = .fromSeconds(timeout_s),
                 .clock = .awake,
@@ -177,6 +182,14 @@ fn runScript(
             if (result) |reason| {
                 failure.* = .{ .reason = reason, .expected = text };
                 return;
+            }
+            if (absent) |a| {
+                const seen = multi.reader(0).buffered()[before..matched];
+                if (std.mem.indexOf(u8, seen, a) != null) {
+                    failure.* = .{ .reason = "the output has", .expected = a };
+                    return;
+                }
+                absent = null;
             }
         } else {
             failure.* = .{ .reason = "unknown script line", .expected = line };

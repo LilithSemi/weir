@@ -185,9 +185,10 @@ ACPI RSDP, the SMBIOS entry point, and the device tree.
 ## Boot path
 
 Weir loads a PE image, either an embedded blob or one read off the ESP through
-the boot manager, then runs it. The boot manager (`src/boot/manager.zig`) finds
-an ESP, mounts FAT, and honours the `BootOrder` and `Boot####` variables, or the
-removable-media fallback `\EFI\BOOT\BOOTRISCV64.EFI`.
+the boot manager, then runs it. The boot manager (`src/boot/manager.zig`) boots
+`BootNext` and the `BootOrder` options, then the extlinux file or the
+removable-media fallback `\EFI\BOOT\BOOTRISCV64.EFI` of each device. See
+[boot-flow.md](boot-flow.md#the-boot-options).
 
 ## Images
 

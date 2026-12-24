@@ -28,9 +28,10 @@ pub fn main() efi.Status {
         out.writeAll("argtest: no free event\n") catch {};
         return .out_of_resources;
     };
+    printBootCurrent(out);
     const params = (bs.handleProtocol(ShellParameters, efi.handle) catch null) orelse {
-        out.writeAll("argtest: no shell parameters\n") catch {};
-        return .invalid_parameter;
+        printLoadOptions(out, bs);
+        return .success;
     };
     out.print("argc={d}\n", .{params.argc}) catch {};
     for (params.argv[0..params.argc]) |arg| {
@@ -47,4 +48,31 @@ fn number(arg: []const u16) usize {
     if (arg.len > buf.len) return 0;
     for (arg, 0..) |c, i| buf[i] = std.math.cast(u8, c) orelse return 0;
     return std.fmt.parseInt(usize, buf[0..arg.len], 0) catch 0;
+}
+
+/// The load options of an image that the firmware boots name its boot option.
+fn printLoadOptions(out: *std.Io.Writer, bs: *efi.tables.BootServices) void {
+    const li = (bs.handleProtocol(efi.protocol.LoadedImage, efi.handle) catch null) orelse return;
+    const options = li.load_options orelse {
+        out.writeAll("argtest: no load options\n") catch {};
+        return;
+    };
+    const units: [*]const u16 = @ptrCast(@alignCast(options));
+    const text = std.mem.sliceTo(units[0 .. li.load_options_size / 2], 0);
+    out.print("argtest: load options {f}\n", .{std.unicode.fmtUtf16Le(text)}) catch {};
+}
+
+fn printBootCurrent(out: *std.Io.Writer) void {
+    const rt = efi.system_table.runtime_services;
+    var buf: [2]u8 = undefined;
+    const found = rt.getVariable(std.unicode.utf8ToUtf16LeStringLiteral("BootCurrent"), &efi.tables.global_variable, &buf) catch null;
+    const value = found orelse {
+        out.writeAll("argtest: BootCurrent none\n") catch {};
+        return;
+    };
+    if (value[0].len != 2) {
+        out.writeAll("argtest: BootCurrent none\n") catch {};
+        return;
+    }
+    out.print("argtest: BootCurrent {x:0>4}\n", .{std.mem.readInt(u16, &buf, .little)}) catch {};
 }

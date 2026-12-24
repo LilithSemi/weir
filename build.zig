@@ -617,7 +617,7 @@ pub fn build(b: *std.Build) void {
     const gpt_disk = b.addSystemCommand(&.{
         "sh",
         "-c",
-        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi, uuid=11223344-5566-7788-99aa-bbccddeeff00\\n' | sfdisk -q \"$0\" && " ++
             "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v GPTESP :: && mcopy -i \"$0@@1M\" \"$1\" ::/HELLO.TXT && " ++
             "mcopy -i \"$0@@1M\" \"$2\" ::/ARGTEST.EFI",
     });
@@ -639,7 +639,7 @@ pub fn build(b: *std.Build) void {
     vars_pack.addArg("EFI\\apps\\vartest.efi");
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script" };
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|

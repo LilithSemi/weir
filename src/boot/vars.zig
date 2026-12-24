@@ -4,6 +4,7 @@
 const std = @import("std");
 const var_store = @import("../var/store.zig");
 const console = @import("../console/console.zig");
+const load_option = @import("load_option.zig");
 
 /// The EFI global variable GUID 8be4df61-93ca-11d2-aa0d-00e098032b8c, in EFI byte order.
 pub const global_guid = [16]u8{ 0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c };
@@ -75,4 +76,56 @@ pub fn takeFirmwareSetup() bool {
         _ = write(name, value.attributes, &data);
     }
     return true;
+}
+
+pub const option_max = 4096;
+
+// One Boot#### at a time. A caller copies what it keeps.
+var option_buf: [option_max]u8 = undefined;
+
+/// The data of Boot#### `num`, or null when it does not exist. The bytes stay
+/// valid until the next call.
+pub fn readOption(num: u16) ?[]const u8 {
+    var name: load_option.Name = undefined;
+    const value = read(load_option.varName("Boot", num, &name), &option_buf) orelse return null;
+    return value.data;
+}
+
+/// Gives the number in BootNext and deletes it, so its option boots once.
+pub fn takeBootNext() ?u16 {
+    const name = wide("BootNext");
+    var buf: [8]u8 = undefined;
+    var attributes: u32 = 0;
+    var size = buf.len;
+    const result = var_store.get(name, &global_guid, &attributes, &size, buf[0..].ptr);
+    if (result == .not_found) return null;
+    remove(name);
+    if (result != .success or size != 2) {
+        console.err.print("[boot] BootNext is not valid, deleted\n", .{}) catch {};
+        return null;
+    }
+    const num = std.mem.readInt(u16, buf[0..2], .little);
+    console.out.print("[boot] BootNext is Boot{X:0>4}\n", .{num}) catch {};
+    return num;
+}
+
+/// The data of BootOrder in `buf`. A BootOrder that does not fit reads as empty.
+pub fn readBootOrder(buf: []u8) []const u8 {
+    var attributes: u32 = 0;
+    var size = buf.len;
+    switch (var_store.get(wide("BootOrder"), &global_guid, &attributes, &size, buf.ptr)) {
+        .success => return buf[0..size],
+        .not_found => {},
+        else => |r| console.err.print("[boot] BootOrder is not readable, {s}\n", .{@tagName(r)}) catch {},
+    }
+    return &.{};
+}
+
+pub fn setBootCurrent(num: u16) void {
+    const data = std.mem.toBytes(std.mem.nativeToLittle(u16, num));
+    _ = write(wide("BootCurrent"), volatile_attributes, &data);
+}
+
+pub fn clearBootCurrent() void {
+    remove(wide("BootCurrent"));
 }

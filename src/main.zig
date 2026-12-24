@@ -538,6 +538,7 @@ fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
     const status = privilege.runSupervisor(@intFromPtr(&uefi.runFirst), @intFromPtr(uefi.imageHandle()), table);
     console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
     uefi.reset();
+    boot_vars.clearBootCurrent();
     if (config.initrd) |img| initrd.install(img);
 }
 
@@ -546,10 +547,15 @@ var shell_ran = false;
 
 /// Run the Weir Shell from the apps volume with key input on.
 fn runShell(hartid: usize, dtb: usize) void {
-    const loaded = manager.loadShell() orelse return;
+    const entry = manager.loadShell() orelse return;
     shell_ran = true;
-    uefi.setKeyInput(true);
-    runFirst(loaded, hartid, dtb);
+    runEntry(entry, hartid, dtb);
+}
+
+/// Run a boot entry with the key input that it asks for.
+fn runEntry(entry: manager.Entry, hartid: usize, dtb: usize) void {
+    uefi.setKeyInput(entry.key_input);
+    runFirst(entry.image, hartid, dtb);
 }
 
 /// Run the setup entry. Until a setup app exists, it is the Weir Shell.
@@ -772,16 +778,16 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
             "[boot] boot manager: searching the ESP for a bootable EFI app\n",
         ) catch {};
         if (netboot.enabled and config.netboot_first) _ = netbootDisk();
-        var at: manager.Cursor = .{};
+        var at = manager.first();
         var netboot_left = netboot.enabled and !config.netboot_first;
         while (true) {
-            if (manager.loadNext(&at)) |loaded| {
-                runFirst(loaded, hartid, dtb_stable);
+            if (manager.loadNext(&at)) |entry| {
+                runEntry(entry, hartid, dtb_stable);
                 continue;
             }
             if (!netboot_left) break;
             netboot_left = false;
-            at = .{ .device = netbootDisk() orelse break };
+            at = .{ .options_done = true, .device = netbootDisk() orelse break };
         }
         console.out.writeAll("[boot] nothing bootable here, trying the next source\n") catch {};
     }

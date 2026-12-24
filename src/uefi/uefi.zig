@@ -87,11 +87,13 @@ var riscv_boot: RiscvBootProtocol = undefined; // zippy:ignore unsafe_undefined
 var boot_hartid: usize = 0;
 var dtb_addr: usize = 0;
 var cmdline = std.unicode.utf8ToUtf16LeStringLiteral("earlycon=sbi console=ttyS0 keep_bootcon").*;
-var load_options: ?[:0]u16 = &cmdline;
+// The size of a sentinel array has the terminator, as LoadedImage wants.
+const default_options: []const u8 = std.mem.asBytes(&cmdline);
+var load_options: ?[]const u8 = default_options;
 
-/// Set the load options of the first image. Null gives none. The buffer must
-/// stay valid while the image runs.
-pub fn setLoadOptions(options: ?[:0]u16) void {
+/// Set the load options of the first image, as the bytes that LoadedImage
+/// gives. Null gives none. The bytes must stay valid while the image runs.
+pub fn setLoadOptions(options: ?[]const u8) void {
     load_options = options;
 }
 
@@ -1422,7 +1424,7 @@ pub fn reset() void {
     boot_device = null;
     reader_volume = null;
     volume_reader = null;
-    load_options = &cmdline;
+    load_options = default_options;
     key_input = false;
     key_len = 0;
     in_timer_notify = false;
@@ -1590,8 +1592,8 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         .device_handle = imageHandle(),
         .file_path = &end_path,
         .reserved = @ptrCast(&image_marker),
-        .load_options_size = if (load_options) |o| @intCast((o.len + 1) * 2) else 0,
-        .load_options = if (load_options) |o| @ptrCast(o.ptr) else null,
+        .load_options_size = if (load_options) |o| @intCast(o.len) else 0,
+        .load_options = if (load_options) |o| @ptrCast(@constCast(o.ptr)) else null,
         .image_base = @ptrFromInt(image_base),
         .image_size = image_size,
         .image_code_type = .loader_code,

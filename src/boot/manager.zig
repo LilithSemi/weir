@@ -1,11 +1,8 @@
-//! UEFI-style boot manager.
-//!
-//! Mounts the ESP (GPT, or whole disk as a bare filesystem) and resolves what to
-//! boot: the BootOrder / Boot#### EFI variables if present, else a kernel from
-//! an extlinux configuration, else the removable-media fallback path
-//! \EFI\BOOT\BOOTRISCV64.EFI. The chosen PE is handed to the PE loader. An
-//! image that returns goes on to the next of these entries. The last entry is
-//! the Weir Shell on the apps volume.
+//! UEFI-style boot manager. It boots BootNext, then the BootOrder options,
+//! then on each device (the ESP of a GPT, or the whole disk) a kernel from an
+//! extlinux configuration or the removable-media path
+//! \EFI\BOOT\BOOTRISCV64.EFI. An image that returns goes on to the next
+//! entry. The last entry is the Weir Shell on the apps volume.
 
 const std = @import("std");
 const storage = @import("../block/storage.zig");
@@ -15,8 +12,9 @@ const fat = @import("../fs/fat.zig");
 const fs = @import("../fs/fs.zig");
 const pe = @import("../loader/pe.zig");
 const extlinux = @import("extlinux.zig");
-const var_store = @import("../var/store.zig");
-const rt = @import("../uefi/rt.zig");
+const load_option = @import("load_option.zig");
+const order = @import("order.zig");
+const boot_vars = @import("vars.zig");
 const uefi = @import("../uefi/uefi.zig");
 const initrd = @import("../uefi/initrd.zig");
 const appvol = @import("../uefi/appvol.zig");
@@ -51,55 +49,185 @@ fn reportTooLarge(path: []const u8, capacity: usize) bool {
     return true;
 }
 
-// EFI global variable namespace GUID (BootOrder, Boot####), on-disk bytes.
-const GLOBAL_GUID = [16]u8{
-    0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11,
-    0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c,
-};
-
 const FALLBACK_PATH = "\\EFI\\BOOT\\BOOTRISCV64.EFI";
 
-// tryDevice() sets dev before findEsp reads it. block.Device is a vtable, so
+// Each device loader sets dev before gpt reads it. block.Device is a vtable, so
 // zero-init would leave null function pointers.
 var dev: block.Device = undefined; // zippy:ignore unsafe_undefined
 
-/// The next boot entry: a device and the first source on it to try.
-pub const Cursor = struct {
-    device: usize = 0,
-    source: Source = .boot_order,
-
-    pub const Source = enum { boot_order, extlinux, fallback };
+/// A loaded boot entry. Key input is on for an app and off for an OS loader,
+/// so that a noisy console line does not stop the countdown of a boot loader.
+pub const Entry = struct {
+    image: pe.Loaded,
+    key_input: bool = false,
 };
 
-/// Walk the block devices from `at` and load the first bootable image. On
-/// success `at` names the entry after the image, so a returned image goes on
-/// from there. Returns null when no device holds one.
-pub fn loadNext(at: *Cursor) ?pe.Loaded {
+/// The next boot entry: the boot options, then a device and the first
+/// source on it to try.
+pub const Cursor = struct {
+    walk: order.Walk = .{},
+    options_done: bool = false,
+    device: usize = 0,
+    source: Source = .extlinux,
+
+    pub const Source = enum { extlinux, fallback };
+};
+
+/// The cursor at the start of the boot. It takes BootNext, so that option boots once.
+pub fn first() Cursor {
+    return .{ .walk = .{ .boot_next = boot_vars.takeBootNext() } };
+}
+
+/// Load the next entry from `at`: a boot option, then a file on a block
+/// device. On success `at` names the entry after it, so a returned image goes
+/// on from there. Returns null when no entry is left.
+pub fn loadNext(at: *Cursor) ?Entry {
     const buf = staging(mem.kernel_read_base, mem.kernel_read_size);
+    if (!at.options_done) {
+        if (nextOption(at, buf)) |entry| return entry;
+        at.options_done = true;
+    }
     if (!storage.init()) {
         console.out.writeAll("[boot] no block device found\n") catch {};
         return null;
     }
-
     const devices = storage.devices();
     while (at.device < devices.len) {
         const i = at.device;
-        if (tryDevice(devices[i], i, buf, at)) |loaded| return loaded;
+        if (tryDevice(devices[i], i, buf, at)) |loaded| return .{ .image = loaded };
         console.out.print(
             "[boot] device {d} has no bootable image, trying the next\n",
             .{i},
         ) catch {};
-        at.* = .{ .device = i + 1 };
+        at.device = i + 1;
+        at.source = .extlinux;
     }
     console.out.writeAll("[boot] no device held a bootable image\n") catch {};
     return null;
 }
 
-/// Try to load a bootable image from `sd` (device index `i`, for logs), from
-/// the source `at` names. Mount the ESP, resolve the boot target, and read it.
-/// Returns null to let the caller try the next device. Weir measures and
-/// publishes only once it commits to a device, so a device it skips leaves no
-/// trace in the TPM.
+const boot_order_max = 256;
+
+fn nextOption(at: *Cursor, buf: []u8) ?Entry {
+    var order_buf: [boot_order_max]u8 = undefined;
+    const boot_order = boot_vars.readBootOrder(&order_buf);
+    while (at.walk.next(boot_order, Options{})) |step| switch (step) {
+        .boot => |num| if (loadOption(num, buf)) |entry| return entry,
+        .skip => |s| console.out.print("[boot] Boot{X:0>4} {s}, skipped\n", .{ s.num, switch (s.why) {
+            .missing => "does not exist or is not valid",
+            .inactive => "is not active",
+            .app => "is an app option",
+        } }) catch {},
+    };
+    return null;
+}
+
+/// The attributes of each Boot#### option, for the walk.
+const Options = struct {
+    pub fn attributes(_: Options, num: u16) ?u32 {
+        const data = boot_vars.readOption(num) orelse return null;
+        const opt = load_option.parse(data) catch return null;
+        return opt.attributes;
+    }
+};
+
+// The image reads its load options while it runs, so they stay here. The
+// copy is aligned for the UCS-2 reads of the Linux EFI stub.
+var options_copy: [boot_vars.option_max]u8 align(8) = undefined;
+
+/// Load the image of Boot#### `num`. Returns null, after a log line, when the
+/// option or its file cannot be used.
+fn loadOption(num: u16, buf: []u8) ?Entry {
+    const data = boot_vars.readOption(num) orelse {
+        console.out.print("[boot] Boot{X:0>4} does not exist\n", .{num}) catch {};
+        return null;
+    };
+    const opt = load_option.parse(data) catch |e| {
+        console.err.print("[boot] Boot{X:0>4} is not a valid load option, {s}\n", .{ num, @errorName(e) }) catch {};
+        return null;
+    };
+    var text: [64]u8 = undefined;
+    const description = opt.descriptionAscii(&text);
+    const target = load_option.target(opt.file_path_list) orelse {
+        console.out.print("[boot] Boot{X:0>4} {s}: Weir cannot boot its device path\n", .{ num, description }) catch {};
+        return null;
+    };
+    var path_buf: [256]u8 = undefined;
+    const path = load_option.ascii(target.file, &path_buf, null) orelse {
+        console.out.print("[boot] Boot{X:0>4} {s}: the file path is not ASCII or is too long\n", .{ num, description }) catch {};
+        return null;
+    };
+    console.out.print("[boot] Boot{X:0>4}: {s}, {s}\n", .{ num, description, path }) catch {};
+    const image = switch (target.volume) {
+        .apps => loadApp(path, description),
+        .partition => |guid| loadOnPartition(&guid, path, buf),
+        .disk => |node| loadOnDisk(&node, path, buf),
+        .any => loadOnAnyDevice(path, buf),
+    } orelse return null;
+    const extra = opt.optional_data;
+    @memcpy(options_copy[0..extra.len], extra);
+    uefi.setLoadOptions(if (extra.len == 0) null else options_copy[0..extra.len]);
+    boot_vars.setBootCurrent(num);
+    return .{
+        .image = image,
+        .key_input = target.volume == .apps or opt.category() == load_option.category_app,
+    };
+}
+
+/// The ESP of a GPT disk, else the whole disk.
+fn volumeOf(d: *const block.Device) block.Partition {
+    return gpt.findEsp(d) orelse .{ .dev = d, .base_lba = 0, .num_blocks = d.num_blocks };
+}
+
+fn loadOnPartition(guid: *const [16]u8, path: []const u8, buf: []u8) ?pe.Loaded {
+    if (!storage.init()) return null;
+    for (storage.devices(), 0..) |sd, i| {
+        dev = sd.dev;
+        const part = gpt.findPartition(&dev, guid) orelse continue;
+        const filesystem = fat.mount(part) orelse {
+            console.out.print("[boot] device {d}: the partition of the option has no FAT filesystem\n", .{i}) catch {};
+            return null;
+        };
+        return loadEfiFile(sd, i, part, filesystem, path, buf);
+    }
+    console.out.writeAll("[boot] no device has the partition of the option\n") catch {};
+    return null;
+}
+
+fn loadOnDisk(node: *const [20]u8, path: []const u8, buf: []u8) ?pe.Loaded {
+    if (!storage.init()) return null;
+    for (storage.devices(), 0..) |sd, i| {
+        if (!std.mem.eql(u8, &blockio.diskPath(@backingInt(sd.kind), sd.base), node)) continue;
+        dev = sd.dev;
+        const part = volumeOf(&dev);
+        const filesystem = fat.mount(part) orelse {
+            console.out.print("[boot] device {d}: no FAT filesystem\n", .{i}) catch {};
+            return null;
+        };
+        return loadEfiFile(sd, i, part, filesystem, path, buf);
+    }
+    console.out.writeAll("[boot] no device has the disk path of the option\n") catch {};
+    return null;
+}
+
+/// An option with only a file path boots from the first device that has the file.
+fn loadOnAnyDevice(path: []const u8, buf: []u8) ?pe.Loaded {
+    if (!storage.init()) return null;
+    for (storage.devices(), 0..) |sd, i| {
+        dev = sd.dev;
+        const part = volumeOf(&dev);
+        const filesystem = fat.mount(part) orelse continue;
+        if (fat.fileSize(path) == null) continue;
+        return loadEfiFile(sd, i, part, filesystem, path, buf);
+    }
+    console.out.print("[boot] no device has {s}\n", .{path}) catch {};
+    return null;
+}
+
+/// Try the source that `at` names on device `sd` (index `i`, for logs): the
+/// extlinux file, then the removable-media path. Returns null to let the
+/// caller try the next device. Weir measures and publishes only once it
+/// commits to a device, so a device it skips leaves no trace in the TPM.
 fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?pe.Loaded {
     dev = sd.dev;
 
@@ -112,47 +240,51 @@ fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?pe.Loaded {
         return null;
     };
 
-    if (at.source == .boot_order) {
-        var path_buf: [256]u8 = undefined;
-        if (bootEntryPath(&path_buf)) |path| {
-            at.source = .extlinux;
-            return loadEfiFile(sd, i, part, filesystem, path, buf);
-        }
-    }
-    if (at.source != .fallback) {
+    if (at.source == .extlinux) {
         at.source = .fallback;
         if (loadExtlinux(sd, part, filesystem, buf)) |loaded| return loaded;
     }
-    at.* = .{ .device = i + 1 };
+    at.device = i + 1;
+    at.source = .extlinux;
     return loadEfiFile(sd, i, part, filesystem, FALLBACK_PATH, buf);
 }
 
 const shell_path = "\\EFI\\apps\\shell.efi";
 
-/// Load the Weir Shell from the apps volume and make that volume the boot
-/// device. Returns null, after a log line, when there is no shell.
-pub fn loadShell() ?pe.Loaded {
-    const image = config.apps_image orelse return null;
-    const apps = appvol.install(image) orelse {
-        console.out.writeAll("[boot] apps image is not valid, no Weir Shell\n") catch {};
+/// Load `path` from the apps volume and make that volume the boot device.
+/// `name` is for the log. Returns null, after a log line, when the file is not there.
+fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
+    const image = config.apps_image orelse {
+        console.out.print("[boot] {s}: this build has no apps volume\n", .{name}) catch {};
         return null;
     };
-    uefi.setVolumeReader(apps, appvol.read);
-    publishDisks();
+    const apps = appvol.install(image) orelse {
+        console.out.print("[boot] apps image is not valid, no {s}\n", .{name}) catch {};
+        return null;
+    };
     var bytes: []const u8 = &.{};
-    if (!appvol.read(shell_path, &bytes)) {
-        console.out.writeAll("[boot] the apps volume has no " ++ shell_path ++ "\n") catch {};
+    if (!appvol.read(path, &bytes)) {
+        console.out.print("[boot] the apps volume has no {s}\n", .{path}) catch {};
         return null;
     }
+    uefi.setVolumeReader(apps, appvol.read);
+    publishDisks();
     const loaded = pe.load(bytes) catch |e| {
-        console.err.print("[boot] Weir Shell: PE load failed: {s}\n", .{@errorName(e)}) catch {};
+        console.err.print("[boot] {s}: PE load failed: {s}\n", .{ name, @errorName(e) }) catch {};
         return null;
     };
-    console.out.print("[boot] Weir Shell: {s} from the apps volume, {d} bytes\n", .{ shell_path, bytes.len }) catch {};
+    console.out.print("[boot] {s}: {s} from the apps volume, {d} bytes\n", .{ name, path, bytes.len }) catch {};
     uefi.setBootDevice(apps);
-    tpm.measure(tpm.PCR_BOOT_CONFIG, shell_path, "boot path");
+    tpm.measure(tpm.PCR_BOOT_CONFIG, path, "boot path");
     tpm.measure(tpm.PCR_BOOT_LOADER, bytes, "boot loader");
     return loaded;
+}
+
+/// The Weir Shell entry. Null with no apps volume or no shell in it.
+pub fn loadShell() ?Entry {
+    if (config.apps_image == null) return null;
+    const image = loadApp(shell_path, "Weir Shell") orelse return null;
+    return .{ .image = image, .key_input = true };
 }
 
 /// Publish the block devices and their FAT volumes for the Weir Shell, after
@@ -221,6 +353,13 @@ fn loadEfiFile(
         .{ path, i, n },
     ) catch {};
 
+    // Load first, so that an image that does not load leaves no published
+    // disk, PCR event or initrd for the next entry.
+    const loaded = pe.load(buf[0..n]) catch |e| {
+        console.err.print("[boot] PE load failed: {s}\n", .{@errorName(e)}) catch {};
+        return null;
+    };
+
     publish(sd, part);
 
     // The boot path is part of the measured boot configuration.
@@ -244,10 +383,7 @@ fn loadEfiFile(
         }
     }
 
-    return pe.load(buf[0..n]) catch |e| {
-        console.err.print("[boot] PE load failed: {s}\n", .{@errorName(e)}) catch {};
-        return null;
-    };
+    return loaded;
 }
 
 const extlinux_paths = [_][]const u8{
@@ -296,7 +432,7 @@ fn loadExtlinux(sd: storage.Device, part: block.Partition, filesystem: fs.Fs, bu
     if (entry.fdt)
         console.out.writeAll("[boot] extlinux: the device tree keys are ignored, Weir passes its own tree\n") catch {};
 
-    var options: ?[:0]u16 = null;
+    var options: ?[]const u8 = null;
     if (entry.append) |args| {
         std.debug.assert(args.len <= extlinux.max_append);
         const len = std.unicode.utf8ToUtf16Le(&kernel_cmdline, args) catch {
@@ -304,7 +440,7 @@ fn loadExtlinux(sd: storage.Device, part: block.Partition, filesystem: fs.Fs, bu
             return null;
         };
         kernel_cmdline[len] = 0;
-        options = kernel_cmdline[0..len :0];
+        options = std.mem.sliceAsBytes(kernel_cmdline[0 .. len + 1]);
     }
 
     const kernel_len = filesystem.readFile(entry.kernel, kernel_buf) orelse {
@@ -407,88 +543,4 @@ fn loadInitrd(filesystem: fs.Fs, path: []const u8, kernel: pe.Loaded) void {
     console.out.print("[boot] extlinux: initrd {s}, {d} bytes\n", .{ path, n }) catch {};
     tpm.measure(tpm.PCR_BOOT_LOADER, dst[0..n], "initrd");
     initrd.install(dst[0..n]);
-}
-
-/// Resolve a file path from the BootOrder / Boot#### EFI variables. Returns null
-/// to fall back to the removable-media path.
-fn bootEntryPath(out: []u8) ?[]const u8 {
-    if (!var_store.available()) return null;
-
-    var order: [256]u8 = undefined;
-    var order_size: usize = order.len;
-    if (rt.getVariable(uefiName("BootOrder"), &GLOBAL_GUID, null, &order_size, &order) != 0)
-        return null;
-
-    var i: usize = 0;
-    while (i + 2 <= order_size) : (i += 2) {
-        const num = std.mem.readInt(u16, order[i..][0..2], .little);
-        var name_buf: [11]u8 = undefined; // "Boot####\0" as UTF-16 below
-        const var_name = bootVarName(num, &name_buf);
-        var opt: [1024]u8 = undefined;
-        var opt_size: usize = opt.len;
-        if (rt.getVariable(var_name, &GLOBAL_GUID, null, &opt_size, &opt) != 0) continue;
-        if (loadOptionPath(opt[0..opt_size], out)) |p| {
-            console.out.print("[boot] Boot{x:0>4} selected\n", .{num}) catch {};
-            return p;
-        }
-    }
-    return null;
-}
-
-/// Parse an EFI_LOAD_OPTION and pull the FilePath (Media/FilePath node) out as
-/// an ASCII path into `out`.
-fn loadOptionPath(opt: []const u8, out: []u8) ?[]const u8 {
-    if (opt.len < 6) return null;
-    const fp_len = std.mem.readInt(u16, opt[4..6], .little);
-    // Skip the null-terminated CHAR16 Description.
-    var p: usize = 6;
-    while (p + 2 <= opt.len) : (p += 2) {
-        if (opt[p] == 0 and opt[p + 1] == 0) {
-            p += 2;
-            break;
-        }
-    }
-    const dp_end = p + fp_len;
-    // Walk device-path nodes looking for Media(4)/FilePath(4).
-    while (p + 4 <= dp_end and p + 4 <= opt.len) {
-        const dtype = opt[p];
-        const subtype = opt[p + 1];
-        const len = std.mem.readInt(u16, opt[p + 2 ..][0..2], .little);
-        if (len < 4) break;
-        if (dtype == 0x7f) break; // end of device path
-        if (dtype == 0x04 and subtype == 0x04) {
-            // CHAR16 path follows the 4-byte header.
-            var n: usize = 0;
-            var q: usize = p + 4;
-            while (q + 2 <= p + len and n + 1 < out.len) : (q += 2) {
-                const ch = @as(u16, opt[q]) | (@as(u16, opt[q + 1]) << 8);
-                if (ch == 0) break;
-                out[n] = if (ch < 0x80) @intCast(ch) else '?';
-                n += 1;
-            }
-            return out[0..n];
-        }
-        p += len;
-    }
-    return null;
-}
-
-// "Boot####" variable name as a null-terminated UTF-16 string in a static buffer.
-var name_storage: [9]u16 = undefined;
-fn bootVarName(num: u16, scratch: []u8) [*:0]const u16 {
-    _ = scratch;
-    const hex = "0123456789ABCDEF";
-    const prefix = "Boot";
-    inline for (prefix, 0..) |c, idx| name_storage[idx] = c;
-    name_storage[4] = hex[(num >> 12) & 0xf];
-    name_storage[5] = hex[(num >> 8) & 0xf];
-    name_storage[6] = hex[(num >> 4) & 0xf];
-    name_storage[7] = hex[num & 0xf];
-    name_storage[8] = 0;
-    return @ptrCast(&name_storage);
-}
-
-// Compile-time UTF-16 literal for fixed variable names.
-fn uefiName(comptime s: []const u8) [*:0]const u16 {
-    return std.unicode.utf8ToUtf16LeStringLiteral(s);
 }
