@@ -13,6 +13,7 @@ const clint = @import("../arch/riscv/clint.zig");
 const cpu = @import("../arch/riscv/cpu.zig");
 const var_store = @import("../var/store.zig");
 const rt = @import("rt.zig");
+const keys = @import("keys.zig");
 const handledb = @import("handledb.zig");
 const blockio = @import("blockio.zig");
 const simplefs = @import("simplefs.zig");
@@ -467,92 +468,22 @@ fn inReset(self: *uefi.protocol.SimpleTextInput, verify: bool) callconv(.c) usiz
 // local so it stays 4 bytes, apart from the wider Ex key data.
 const InputKey = extern struct { scan_code: u16, unicode_char: u16 };
 
-// EFI scan codes for the non-character keys a boot menu uses.
-const SCAN_UP: u16 = 0x01;
-const SCAN_DOWN: u16 = 0x02;
-const SCAN_RIGHT: u16 = 0x03;
-const SCAN_LEFT: u16 = 0x04;
-const SCAN_HOME: u16 = 0x05;
-const SCAN_END: u16 = 0x06;
-const SCAN_INSERT: u16 = 0x07;
-const SCAN_DELETE: u16 = 0x08;
-const SCAN_PAGE_UP: u16 = 0x09;
-const SCAN_PAGE_DOWN: u16 = 0x0a;
-const SCAN_F1: u16 = 0x0b;
-const SCAN_ESC: u16 = 0x17;
-
-// A decoded key and how many FIFO bytes it consumed. `used == 0` means the FIFO
-// holds the start of an escape sequence whose rest has not arrived yet.
-const KeyDecode = struct { scan: u16, char: u16, used: usize };
-
-/// Decode the key at the front of `buf`. `buf` is never empty.
-fn decodeKey(buf: []const u8) KeyDecode {
-    if (buf[0] != 0x1b) {
-        // A plain byte. Deliver a line feed as the UEFI carriage return (Enter).
-        const c: u16 = if (buf[0] == '\n') '\r' else buf[0];
-        return .{ .scan = 0, .char = c, .used = 1 };
-    }
-    // ESC. A lone ESC, or ESC followed by a byte that does not start a control
-    // sequence, is the Escape key. CSI (ESC [) and SS3 (ESC O) start the arrow
-    // and function keys.
-    if (buf.len < 2) return .{ .scan = 0, .char = 0, .used = 0 }; // wait for more
-    if (buf[1] != '[' and buf[1] != 'O') return .{ .scan = SCAN_ESC, .char = 0, .used = 1 };
-    if (buf.len < 3) return .{ .scan = 0, .char = 0, .used = 0 }; // wait for the final byte
-
-    // Letter-final forms: the arrows (A-D), Home (H), End (F), and F1-F4 (P-S).
-    const scan: u16 = switch (buf[2]) {
-        'A' => SCAN_UP,
-        'B' => SCAN_DOWN,
-        'C' => SCAN_RIGHT,
-        'D' => SCAN_LEFT,
-        'H' => SCAN_HOME,
-        'F' => SCAN_END,
-        'P', 'Q', 'R', 'S' => SCAN_F1 + (buf[2] - 'P'),
-        else => 0,
-    };
-    if (scan != 0) return .{ .scan = scan, .char = 0, .used = 3 };
-
-    // Numeric forms: ESC [ <digits> ~ (Insert, Delete, Page Up/Down, Home, End).
-    if (buf[1] == '[' and buf[2] >= '0' and buf[2] <= '9') {
-        var k: usize = 2;
-        var num: u16 = 0;
-        while (k < buf.len and buf[k] >= '0' and buf[k] <= '9') : (k += 1) {
-            num = num * 10 + (buf[k] - '0');
-        }
-        if (k >= buf.len) return .{ .scan = 0, .char = 0, .used = 0 }; // wait for '~'
-        const s: u16 = switch (num) {
-            1, 7 => SCAN_HOME,
-            2 => SCAN_INSERT,
-            3 => SCAN_DELETE,
-            4, 8 => SCAN_END,
-            5 => SCAN_PAGE_UP,
-            6 => SCAN_PAGE_DOWN,
-            else => 0,
-        };
-        return .{ .scan = s, .char = 0, .used = k + 1 }; // consume through '~'
-    }
-
-    // An unrecognised 3-byte sequence: consume it so it does not wedge the FIFO.
-    return .{ .scan = 0, .char = 0, .used = 3 };
-}
-
 fn inReadKey(self: *uefi.protocol.SimpleTextInput, key: *anyopaque) callconv(.c) usize {
     _ = self;
     fillKeys();
     if (key_len == 0) return @backingInt(Status.not_ready);
 
-    // Give a partial escape sequence a short window to finish arriving. A
-    // terminal sends the whole sequence back to back, so a few milliseconds is
-    // plenty. Past the window a lone ESC is the Escape key.
-    const deadline = clint.time() + timerTicks(20_000); // 2 ms in 100 ns units
-    var dec = decodeKey(key_buf[0..key_len]);
+    // Give a partial escape sequence the same window as the keys at boot. Past
+    // the window a lone ESC is the Escape key.
+    const deadline = clint.time() + timerTicks(keys.sequence_window_us * 10);
+    var dec = keys.decode(key_buf[0..key_len]);
     while (dec.used == 0) {
         if (clint.time() >= deadline) {
-            dec = .{ .scan = SCAN_ESC, .char = 0, .used = 1 };
+            dec = .{ .scan = keys.scan_esc, .char = 0, .used = 1 };
             break;
         }
         fillKeys();
-        dec = decodeKey(key_buf[0..key_len]);
+        dec = keys.decode(key_buf[0..key_len]);
     }
 
     dropKeys(dec.used);

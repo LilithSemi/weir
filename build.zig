@@ -388,6 +388,7 @@ pub fn build(b: *std.Build) void {
         "src/boot/load_option.zig",
         "src/boot/order.zig",
         "src/rcp/proto.zig",
+        "src/uefi/keys.zig",
         "src/display/bmp.zig",
         "src/display/gop.zig",
         "src/display/harbor.zig",

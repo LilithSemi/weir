@@ -1,0 +1,158 @@
+//! Decodes the bytes of a serial terminal into EFI keys. The console input of
+//! the boot services and the keys at boot both use it.
+
+const std = @import("std");
+
+pub const esc: u8 = 0x1b;
+
+/// The time in microseconds that tells a lone ESC from a sequence. A network
+/// or JTAG console can send the bytes of one key with gaps.
+pub const sequence_window_us = 50_000;
+
+// EFI scan codes of the keys that a terminal sends.
+pub const scan_up: u16 = 0x01;
+pub const scan_down: u16 = 0x02;
+pub const scan_right: u16 = 0x03;
+pub const scan_left: u16 = 0x04;
+pub const scan_home: u16 = 0x05;
+pub const scan_end: u16 = 0x06;
+pub const scan_insert: u16 = 0x07;
+pub const scan_delete: u16 = 0x08;
+pub const scan_page_up: u16 = 0x09;
+pub const scan_page_down: u16 = 0x0a;
+pub const scan_f1: u16 = 0x0b;
+pub const scan_f2: u16 = 0x0c;
+pub const scan_f12: u16 = 0x16;
+pub const scan_esc: u16 = 0x17;
+
+/// A decoded key and the number of bytes it used. A `used` of 0 means that
+/// the bytes start an escape sequence whose end has not come yet.
+pub const Decode = struct { scan: u16, char: u16, used: usize };
+
+/// Decode the key at the front of `buf`. `buf` is never empty.
+pub fn decode(buf: []const u8) Decode {
+    if (buf.len == 0) return .{ .scan = 0, .char = 0, .used = 0 };
+    if (buf[0] != esc) {
+        // A plain byte. Deliver a line feed as the UEFI carriage return (Enter).
+        const c: u16 = if (buf[0] == '\n') '\r' else buf[0];
+        return .{ .scan = 0, .char = c, .used = 1 };
+    }
+    // A lone ESC, or ESC before a byte that does not start a control
+    // sequence, is the Escape key. CSI (ESC [) and SS3 (ESC O) start the
+    // arrow and function keys.
+    if (buf.len < 2) return .{ .scan = 0, .char = 0, .used = 0 };
+    if (buf[1] != '[' and buf[1] != 'O') return .{ .scan = scan_esc, .char = 0, .used = 1 };
+    if (buf.len < 3) return .{ .scan = 0, .char = 0, .used = 0 };
+
+    // Letter-final forms: the arrows (A-D), Home (H), End (F), and F1-F4 (P-S).
+    const scan = letterScan(buf[2]);
+    if (scan != 0) return .{ .scan = scan, .char = 0, .used = 3 };
+
+    // Numeric forms: ESC [ <digits> ~, or ESC [ <digits> ; <modifier> <final>
+    // for a key with Shift or Ctrl. The number saturates, because the bytes come
+    // from outside. The modifier is dropped.
+    if (buf[1] == '[' and std.ascii.isDigit(buf[2])) {
+        var k: usize = 2;
+        var num: u16 = 0;
+        var first = true;
+        while (k < buf.len and (std.ascii.isDigit(buf[k]) or buf[k] == ';')) : (k += 1) {
+            if (buf[k] == ';') first = false else if (first) num = num *| 10 +| (buf[k] - '0');
+        }
+        if (k >= buf.len) return .{ .scan = 0, .char = 0, .used = 0 };
+        if (buf[k] != '~') return .{ .scan = letterScan(buf[k]), .char = 0, .used = k + 1 };
+        const s: u16 = switch (num) {
+            1, 7 => scan_home,
+            2 => scan_insert,
+            3 => scan_delete,
+            4, 8 => scan_end,
+            5 => scan_page_up,
+            6 => scan_page_down,
+            11...15 => scan_f1 + (num - 11),
+            17...21 => scan_f1 + 5 + (num - 17),
+            23, 24 => scan_f1 + 10 + (num - 23),
+            else => 0,
+        };
+        return .{ .scan = s, .char = 0, .used = k + 1 };
+    }
+
+    // An unknown 3-byte sequence: consume it so it does not block the FIFO.
+    return .{ .scan = 0, .char = 0, .used = 3 };
+}
+
+fn letterScan(final: u8) u16 {
+    return switch (final) {
+        'A' => scan_up,
+        'B' => scan_down,
+        'C' => scan_right,
+        'D' => scan_left,
+        'H' => scan_home,
+        'F' => scan_end,
+        'P', 'Q', 'R', 'S' => scan_f1 + (final - 'P'),
+        else => 0,
+    };
+}
+
+pub const Key = struct { scan: u16, char: u16 };
+
+pub const Found = union(enum) {
+    /// No ESC in the bytes.
+    none,
+    /// An ESC starts a sequence that has not ended yet.
+    partial,
+    key: Key,
+};
+
+/// The first key that starts with ESC in `buf`. The bytes before the ESC are dropped.
+pub fn findEscape(buf: []const u8) Found {
+    const at = std.mem.indexOfScalar(u8, buf, esc) orelse return .none;
+    const d = decode(buf[at..]);
+    if (d.used == 0) return .partial;
+    return .{ .key = .{ .scan = d.scan, .char = d.char } };
+}
+
+const testing = std.testing;
+
+fn expectKey(bytes: []const u8, scan: u16, char: u16, used: usize) !void {
+    try testing.expectEqual(Decode{ .scan = scan, .char = char, .used = used }, decode(bytes));
+}
+
+test "the arrows come in both the CSI and the SS3 form" {
+    try expectKey("\x1b[A", scan_up, 0, 3);
+    try expectKey("\x1bOB", scan_down, 0, 3);
+}
+
+test "F12 and F2 decode from their terminal sequences" {
+    try expectKey("\x1b[24~", scan_f12, 0, 5);
+    try expectKey("\x1bOQ", scan_f2, 0, 3);
+    try expectKey("\x1b[12~", scan_f2, 0, 5);
+    try expectKey("\x1b[17~", scan_f1 + 5, 0, 5);
+}
+
+test "a lone ESC waits and ESC before a plain byte is the escape key" {
+    try expectKey("\x1b", 0, 0, 0);
+    try expectKey("\x1b\x1b", scan_esc, 0, 1);
+    try expectKey("\x1bx", scan_esc, 0, 1);
+    try expectKey("\x1b[2", 0, 0, 0);
+}
+
+test "a plain byte is a character and a line feed is enter" {
+    try expectKey("a", 0, 'a', 1);
+    try expectKey("\n", 0, '\r', 1);
+}
+
+test "a long number does not overflow" {
+    try expectKey("\x1b[999999~", 0, 0, 9);
+}
+
+test "findEscape drops the bytes before the ESC" {
+    try testing.expectEqual(Found{ .key = .{ .scan = scan_f12, .char = 0 } }, findEscape("xy\x1b[24~"));
+    try testing.expectEqual(Found.none, findEscape("ab"));
+    try testing.expectEqual(Found.partial, findEscape("a\x1b[2"));
+}
+
+test "a key with a modifier decodes as the key and leaves no bytes" {
+    try expectKey("\x1b[1;5A", scan_up, 0, 6);
+    try expectKey("\x1b[24;2~", scan_f12, 0, 7);
+    try expectKey("\x1b[1;5", 0, 0, 0);
+    try expectKey("\x1b[2;5x", 0, 0, 6);
+}
