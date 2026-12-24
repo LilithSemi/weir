@@ -120,7 +120,7 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         const bios: structs.Bios = .{
             .header = .of(structs.Bios, handle.bios),
             .vendor = s.add(firmware_vendor),
-            .version = s.add(std.fmt.comptimePrint("Weir {d}.{d}.{d}", .{ fw.major, fw.minor, fw.patch })),
+            .version = s.add(std.fmt.comptimePrint("{d}.{d}.{d}", .{ fw.major, fw.minor, fw.patch })),
             .release_date = s.add(fw.release_date),
             .characteristics = structs.Bios.characteristics_not_supported,
             .major_release = fw.major,
@@ -396,7 +396,7 @@ test "a default board keeps its strings, with a 16-digit system serial slot" {
 
     const bios = find(&table, 0, 0).?;
     try expect("Lilith Semiconductor", bios.string(1));
-    try expect("Weir 0.1.0", bios.string(2));
+    try expect("0.1.0", bios.string(2));
     try expect("01/01/2026", bios.string(3));
 
     const system = find(&table, 1, 0).?;
@@ -593,4 +593,12 @@ test "a unit ID goes to the serial slot of a board with its own strings" {
     try std.testing.expectEqualStrings("Acme", system.string(1));
     try std.testing.expectEqualStrings("Board 7", system.string(2));
     try std.testing.expectEqualStrings("000000000000001F", system.string(3));
+}
+
+test "the BIOS version is the plain major.minor.patch of the build" {
+    const fw: Firmware = .{ .major = 1, .minor = 12, .patch = 3, .release_date = "01/01/2026" };
+    const bios = find(comptime assemble(.{}, fw).bytes, 0, 0).?;
+    try std.testing.expectEqualStrings("1.12.3", bios.string(2));
+    try std.testing.expectEqual(@as(u8, 1), bios.formatted[0x14]); // major release
+    try std.testing.expectEqual(@as(u8, 12), bios.formatted[0x15]); // minor release
 }

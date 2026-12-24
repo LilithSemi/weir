@@ -12,7 +12,9 @@ the kernel see real board information.
 
 Weir builds the structures the DMI core needs:
 
-- BIOS information (type 0).
+- BIOS information (type 0). The version is the Weir version as
+  major.minor.patch, for example `0.1.0`. fwupd can use it when it cannot read
+  the version from the flash.
 - System information (type 1).
 - Baseboard.
 - Chassis.
