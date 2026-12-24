@@ -40,10 +40,11 @@ pub fn main(init: std.process.Init) !void {
     const image = try std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .unlimited);
     defer gpa.free(image);
 
-    if (image.len > bases.fw_max) {
+    // The partition holds the 8-byte header and the image.
+    if (image.len + 8 > bases.fw_max) {
         std.debug.print(
-            "error: weir-firmware.bin is {d} bytes, the river-firmware partition holds {d}\n",
-            .{ image.len, bases.fw_max },
+            "error: weir-firmware.bin is {d} bytes with its header, the river-firmware partition holds {d}\n",
+            .{ image.len + 8, bases.fw_max },
         );
         return error.FirmwareTooLarge;
     }
