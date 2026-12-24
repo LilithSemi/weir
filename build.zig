@@ -277,6 +277,7 @@ pub fn build(b: *std.Build) void {
         "src/var/efi.zig",
         "src/var/log.zig",
         "src/var/rt_abi.zig",
+        "tools/elf2efi.zig",
     };
     for (pure_tests) |path| {
         const t = b.addTest(.{
