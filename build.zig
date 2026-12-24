@@ -643,7 +643,7 @@ pub fn build(b: *std.Build) void {
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
     vars_pack.addFileArg(argtest_efi);
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script" };
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|

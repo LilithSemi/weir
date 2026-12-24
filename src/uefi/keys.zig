@@ -156,3 +156,41 @@ test "a key with a modifier decodes as the key and leaves no bytes" {
     try expectKey("\x1b[1;5", 0, 0, 0);
     try expectKey("\x1b[2;5x", 0, 0, 6);
 }
+
+/// The bytes from the last ESC of a stream. It tells if the stream ends inside
+/// an escape sequence.
+pub const Tail = struct {
+    buf: [8]u8 = undefined,
+    len: usize = 0,
+
+    pub fn add(t: *Tail, chunk: []const u8) void {
+        var rest = chunk;
+        if (std.mem.lastIndexOfScalar(u8, chunk, esc)) |at| {
+            t.len = 0;
+            rest = chunk[at..];
+        } else if (t.len == 0) return;
+        const n = @min(rest.len, t.buf.len - t.len);
+        @memcpy(t.buf[t.len..][0..n], rest[0..n]);
+        t.len += n;
+    }
+
+    /// True when the bytes end inside an escape sequence.
+    pub fn open(t: *const Tail) bool {
+        if (t.len == 0 or t.len == t.buf.len) return false;
+        return decode(t.buf[0..t.len]).used == 0;
+    }
+};
+
+test "the drain tail is open only inside an escape sequence" {
+    var t: Tail = .{};
+    t.add("ab");
+    try testing.expect(!t.open());
+    t.add("x\x1bO");
+    try testing.expect(t.open());
+    t.add("Q");
+    try testing.expect(!t.open());
+    t.add("\x1b[2");
+    try testing.expect(t.open());
+    t.add("4~zz");
+    try testing.expect(!t.open());
+}

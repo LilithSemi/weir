@@ -7,7 +7,7 @@
 //!   send <text>     write the text and a carriage return
 //!   byte <hex>      write one byte, such as 1b for ESC
 //!   sendUntil <hex> <text>
-//!                   write the byte again every 10 ms until the text arrives
+//!                   write the bytes again every 10 ms until the text arrives. <hex> is one or more bytes, such as 1b5b32347e for F12
 //!   exited          wait until QEMU closes its output
 //!   timeout <s>     set the timeout of the next expect, the default is 30
 //!   absent <text>   fail when the text comes before the next expect matches
@@ -134,7 +134,8 @@ fn runScript(
                 failure.* = .{ .reason = "bad sendUntil line", .expected = line };
                 return;
             };
-            const byte = std.fmt.parseInt(u8, rest[0..space], 16) catch {
+            var seq_buf: [16]u8 = undefined;
+            const seq = std.fmt.hexToBytes(&seq_buf, rest[0..space]) catch {
                 failure.* = .{ .reason = "bad sendUntil line", .expected = line };
                 return;
             };
@@ -145,7 +146,7 @@ fn runScript(
             } }).toDeadline(io);
             timeout_s = default_timeout_s;
             while (true) {
-                stdin.writeStreamingAll(io, &.{byte}) catch {
+                stdin.writeStreamingAll(io, seq) catch {
                     failure.* = .{ .reason = "cannot write to qemu", .expected = line };
                     return;
                 };

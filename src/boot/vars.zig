@@ -91,6 +91,14 @@ pub fn readOption(num: u16) ?[]const u8 {
     return value.data;
 }
 
+/// The seconds that Weir waits for a key at boot. 0 when Timeout is not set.
+pub fn timeout() u16 {
+    var buf: [2]u8 = undefined;
+    const value = read(wide("Timeout"), &buf) orelse return 0;
+    if (value.data.len != 2) return 0;
+    return std.mem.readInt(u16, value.data[0..2], .little);
+}
+
 /// Gives the number in BootNext and deletes it, so its option boots once.
 pub fn takeBootNext() ?u16 {
     const name = wide("BootNext");

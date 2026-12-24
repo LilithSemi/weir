@@ -1097,17 +1097,6 @@ fn fillKeys() void {
     key_len += console.readInto(key_buf[key_len..]);
 }
 
-/// True when the first waiting byte is ESC. It reads at most one UART byte,
-/// also with key input off, and drops it, so a shell does not get it as a key.
-pub fn escWaiting() bool {
-    var byte: [1]u8 = undefined;
-    if (key_len > 0) {
-        byte[0] = key_buf[0];
-        dropKeys(1);
-    } else if (console.readInto(&byte) == 0) return false;
-    return byte[0] == 0x1b;
-}
-
 /// Drop the first `n` bytes of the FIFO once a key consumes them.
 fn dropKeys(n: usize) void {
     var i: usize = n;

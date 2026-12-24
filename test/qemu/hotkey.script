@@ -1,0 +1,50 @@
+# Keys at boot. F2 starts setup, the Weir Shell while there is no setup app.
+# With a Timeout, Weir waits for a key. F12 starts the boot manager app, which
+# is argtest in this test volume. The tool sends a key again until Weir reports
+# it, and a late byte may reach the shell, so the script cancels the line with
+# Ctrl-C.
+timeout 120
+sendUntil 1b4f51 [boot] F2 is waiting, setup goes first
+expect [boot] no setup app
+expect fs0:\>
+byte 03
+expect fs0:\>
+send vartest set Timeout 7 0300
+expect fs0:\>
+send vartest get Timeout
+expect Timeout attributes 0x7 data 0300
+send reset -c
+expect [boot] press ESC for the Weir Shell, F12 for the boot manager
+absent F2 for setup
+byte 1b
+expect [boot] ESC is waiting, the Weir Shell goes first
+expect fs0:\>
+send vartest del Timeout
+expect fs0:\>
+send reset -c
+sendUntil 1b5b32347e [boot] F12 is waiting, the boot manager goes first
+expect [boot] Weir Boot Manager: \EFI\apps\bootmgr.efi from the apps volume
+expect argtest: no load options
+expect fs0:\>
+byte 03
+expect fs0:\>
+# Key0001 starts Boot0000 with F1. With an old CRC, Weir ignores it and keeps
+# the normal order, so the shell comes last.
+send vartest set Key0001 7 000000400000000000000b000000
+expect fs0:\>
+send vartest get Key0001
+expect Key0001 attributes 0x7 data 000000400000000000000b000000
+send reset -c
+sendUntil 1b4f50 [boot] a key option for Boot0000 has an old CRC, it is ignored
+expect [boot] Weir Shell
+expect fs0:\>
+byte 03
+expect fs0:\>
+send vartest set Key0001 7 00000040f09a21ad00000b000000
+expect fs0:\>
+send vartest get Key0001
+expect Key0001 attributes 0x7 data 00000040f09a21ad00000b000000
+send reset -c
+sendUntil 1b4f50 [boot] a key option is waiting, its boot option goes first
+expect [boot] Boot0000: Weir Boot Manager, \EFI\apps\bootmgr.efi
+expect argtest: no load options

@@ -53,11 +53,24 @@ pointers. See [uefi.md](uefi.md).
 If `OsIndications` asks for firmware setup, the setup entry starts first. See
 [uefi.md](uefi.md#firmware-setup).
 
-If an ESC byte (0x1b) waits on the console at this point, the Weir Shell starts
-first. Weir does not wait for a key. It reads one byte and drops it, also when
-it is ESC, so the shell does not get it as its first key. Weir drops any other
-byte and keeps the normal order. An RCP REBOOT request with the `shell` mode
-also starts the shell first. See [apps.md](apps.md).
+Then Weir reads the keys at boot. With `Timeout` at 0 or not set, Weir does not
+wait. It reads the bytes that wait on the console now. With `Timeout` set, it
+prints one line and waits that many seconds for a key. A value of `0xFFFF`
+waits with no end. Any other byte ends the wait, and the boot goes on in the
+normal order. These keys change the order:
+
+- ESC starts the Weir Shell first. A build with no apps volume has no shell, so
+  ESC only prints a line.
+- F12 (`ESC [ 2 4 ~`) starts the boot manager entry first.
+- F2 (`ESC O Q` or `ESC [ 1 2 ~`) starts the setup entry first. Until a setup
+  app exists, it is the Weir Shell.
+- A key that a `Key####` variable names starts its `Boot####` option first.
+  ESC always starts the Weir Shell.
+
+After an ESC, Weir waits 50 ms for more bytes, so a lone ESC is different from
+a key sequence. Weir drops the other bytes, and the bytes that come in the 50 ms
+after the key. An RCP REBOOT request with the `shell` mode also starts the
+shell first. See [apps.md](apps.md).
 
 It then tries the boot sources in priority order:
 

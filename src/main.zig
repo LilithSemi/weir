@@ -17,6 +17,7 @@ const var_store = @import("var/store.zig");
 const time = @import("time.zig");
 const manager = @import("boot/manager.zig");
 const boot_vars = @import("boot/vars.zig");
+const hotkey = @import("boot/hotkey.zig");
 const privilege = @import("arch/riscv/mode.zig");
 const uefi = @import("uefi/uefi.zig");
 const initrd = @import("uefi/initrd.zig");
@@ -565,6 +566,17 @@ fn runSetup(hartid: usize, dtb: usize) void {
     runShell(hartid, dtb);
 }
 
+/// Run the entry that a key, RCP or OsIndications asks for, before the boot order.
+fn runChoice(choice: hotkey.Choice, hartid: usize, dtb: usize) void {
+    switch (choice) {
+        .none => {},
+        .shell => runShell(hartid, dtb),
+        .bootmgr => if (manager.loadAppEntry(.bootmgr)) |entry| runEntry(entry, hartid, dtb),
+        .fwsetup => runSetup(hartid, dtb),
+        .option => |num| if (manager.loadOptionEntry(num)) |entry| runEntry(entry, hartid, dtb),
+    }
+}
+
 // Cap on a raw disk image read into high RAM. A bare boot PE is small; this
 // bounds the read off a slow card and reuses the boot manager's staging region.
 const raw_image_max: usize = @min(16 << 20, mem.kernel_read_size);
@@ -757,23 +769,14 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
 
     boot_vars.publishOsIndicationsSupported();
     manager.registerApps();
-    // A request from the OS for firmware setup goes before the other entries.
+    // A request from the OS for firmware setup goes first, then an RCP request
+    // for the shell, then a key at boot.
     const setup = boot_vars.takeFirmwareSetup();
-    if (setup) {
-        console.out.writeAll("[boot] OsIndications asks for firmware setup\n") catch {};
-        runSetup(hartid, dtb_stable);
-    }
-
-    // An RCP request for the shell, or ESC that waits now, asks for the shell
-    // before the other entries. Weir drops any other byte.
-    const shell_first = config.apps_image != null and !setup and (rcp_shell or uefi.escWaiting());
-    if (shell_first) {
-        console.out.writeAll(if (rcp_shell)
-            "[boot] RCP asked for the Weir Shell, it goes first\n"
-        else
-            "[boot] ESC is waiting, the Weir Shell goes first\n") catch {};
-        runShell(hartid, dtb_stable);
-    }
+    if (setup) console.out.writeAll("[boot] OsIndications asks for firmware setup\n") catch {};
+    const shell_by_rcp = !setup and rcp_shell and config.apps_image != null;
+    if (shell_by_rcp) console.out.writeAll("[boot] RCP asked for the Weir Shell, it goes first\n") catch {};
+    const choice: hotkey.Choice = if (setup) .fwsetup else if (shell_by_rcp) .shell else hotkey.read();
+    runChoice(choice, hartid, dtb_stable);
 
     if (config.boot_manager) {
         console.out.writeAll(

@@ -351,6 +351,20 @@ pub fn loadAppEntry(app: App) ?Entry {
     return .{ .image = image, .key_input = true };
 }
 
+/// True when `loadAppEntry` can find `app`: it has an option, or the apps
+/// volume has its file.
+pub fn hasApp(app: App) bool {
+    if (boot_vars.findOption(app.filePathList()) != null) return true;
+    const image = config.apps_image orelse return false;
+    const volume = format.parse(image) catch return false;
+    return volume.find(app.path()[1..]) != null;
+}
+
+/// Load Boot#### `num`, for a key option.
+pub fn loadOptionEntry(num: u16) ?Entry {
+    return loadOption(num, staging(mem.kernel_read_base, mem.kernel_read_size));
+}
+
 /// Publish the block devices and their FAT volumes for the Weir Shell, after
 /// the apps volume, so that the apps volume stays fs0. A volume is the one
 /// that the boot entries use: the ESP, else the first GPT partition, else the

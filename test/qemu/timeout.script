@@ -1,0 +1,16 @@
+# With a Timeout, Weir waits for a key. When no key comes, the wait ends and
+# the normal boot order goes on. Any plain byte ends a wait with no end.
+timeout 120
+expect fs0:\>
+send vartest set Timeout 7 0100
+expect fs0:\>
+send reset -c
+expect [boot] press ESC for the Weir Shell, F12 for the boot manager
+absent F2 for setup
+expect [boot] Weir Shell
+expect fs0:\>
+send vartest set Timeout 7 ffff
+expect fs0:\>
+send reset -c
+sendUntil 0d [boot] Weir Shell
+expect fs0:\>

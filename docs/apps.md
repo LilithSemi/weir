@@ -35,8 +35,8 @@ build also installs each in-tree app to `zig-out/apps`.
 The Weir Shell is the last boot entry. See [boot-flow.md](boot-flow.md). It
 starts first in these cases:
 
-- An ESC byte (0x1b) waits on the console when Weir starts the boot entries.
-  Weir reads one byte and drops it. Any other byte does not change the order.
+- ESC waits on the console when Weir reads the keys at boot. F12 starts the
+  boot manager app in the same way. See [boot-flow.md](boot-flow.md).
 - The host sent an RCP REBOOT request with the `shell` mode. Weir then does
   not reset the board. See [rcp.md](rcp.md).
 
