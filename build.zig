@@ -386,6 +386,7 @@ pub fn build(b: *std.Build) void {
         "src/apps/format.zig",
         "src/boot/extlinux.zig",
         "src/boot/load_option.zig",
+        "src/boot/order.zig",
         "src/rcp/proto.zig",
         "src/display/bmp.zig",
         "src/display/gop.zig",
