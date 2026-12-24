@@ -20,7 +20,6 @@ pub const max_in_flight = 8;
 pub const rto_ms = 200;
 pub const max_tries = 8;
 pub const arp_retry_ms = 100;
-pub const delayed_ack_ms = 1;
 pub const iss_step = 64000;
 
 const max_window = std.math.maxInt(u16);
@@ -248,9 +247,11 @@ pub const Conn = struct {
     /// The clock that the stack reads at the start of each poll.
     now: u64,
     ack_now: bool,
-    /// In-order segments that came in after the last ACK.
+    /// In-order segments that came in after the last ACK, and if one came in this poll.
     unacked: u8,
-    ack_at: u64,
+    fresh: bool,
+    snd_wl1: u32,
+    snd_wl2: u32,
     adv_window: u32,
     arp_retry_at: u64,
 
@@ -301,7 +302,9 @@ pub const Conn = struct {
         self.peer_mss = default_mss;
         self.ack_now = false;
         self.unacked = 0;
-        self.ack_at = idle;
+        self.fresh = false;
+        self.snd_wl1 = 0;
+        self.snd_wl2 = 0;
         self.adv_window = 0;
         self.arp_retry_at = 0;
     }
@@ -324,6 +327,8 @@ pub const Conn = struct {
         self.irs = seg.seq;
         self.rcv_nxt = seg.seq +% 1;
         self.peer_window = seg.window;
+        self.snd_wl1 = seg.seq;
+        self.snd_wl2 = self.iss;
         self.peer_mss = std.math.clamp(seg.mss orelse default_mss, min_mss, mss);
     }
 
@@ -345,7 +350,7 @@ pub const Conn = struct {
         }
         if (!std.mem.eql(u8, &src, &self.peer) or seg.sport != self.peer_port) {
             if (seg.has(flag.syn) and !seg.has(flag.ack) and !seg.has(flag.rst)) {
-                sendReset(stack, self.peer, self.port, self.peer_port, self.snd_nxt, 0, flag.rst);
+                sendReset(stack, self.peer, self.port, self.peer_port, self.snd_una, 0, flag.rst);
                 self.accept(src, seg);
             } else {
                 resetFor(stack, src, seg);
@@ -367,8 +372,26 @@ pub const Conn = struct {
             return;
         }
         if (!seg.has(flag.ack)) return;
+        if (!self.acceptable(seg)) return self.dupAck(stack);
         if (!self.inputAck(stack, src, seg)) return;
-        self.inputData(seg);
+        self.inputData(stack, seg);
+    }
+
+    /// The RFC 793 test that the segment is in the receive window. With a
+    /// closed window, a segment at `rcv_nxt` still comes in for its ACK.
+    fn acceptable(self: *const Conn, seg: Segment) bool {
+        const window: u32 = self.windowField();
+        const start = seg.seq -% self.rcv_nxt;
+        if (window == 0) return start == 0;
+        const len = seg.len();
+        if (len == 0) return start < window;
+        const end = (seg.seq +% len -% 1) -% self.rcv_nxt;
+        return start < window or end < window;
+    }
+
+    /// A duplicate ACK goes at once, so the peer can count them for a fast retransmit.
+    fn dupAck(self: *Conn, stack: anytype) void {
+        if (self.now < self.arp_retry_at or !self.send(stack, flag.ack, no_data, null)) self.ack_now = true;
     }
 
     /// False when the rest of the segment must not be used.
@@ -393,16 +416,20 @@ pub const Conn = struct {
         } else if (seqLt(self.snd_nxt, seg.ack)) {
             self.ack_now = true;
             return false;
-        } else if (seqLt(seg.ack, self.snd_una)) {
-            return true;
         }
-        self.peer_window = seg.window;
-        // The peer is alive while it acks the probes into its closed window.
-        if (self.peer_window == 0) self.tries = 0;
+        // The window of an older segment or ACK must not replace a newer one.
+        const newer = seqLt(self.snd_wl1, seg.seq) or (self.snd_wl1 == seg.seq and !seqLt(seg.ack, self.snd_wl2));
+        if (!seqLt(seg.ack, self.snd_una) and newer) {
+            self.peer_window = seg.window;
+            self.snd_wl1 = seg.seq;
+            self.snd_wl2 = seg.ack;
+            // The peer is alive while it acks the probes into its closed window.
+            if (self.peer_window == 0) self.tries = 0;
+        }
         return true;
     }
 
-    fn inputData(self: *Conn, seg: Segment) void {
+    fn inputData(self: *Conn, stack: anytype, seg: Segment) void {
         const fin = seg.has(flag.fin);
         if (seg.data.len == 0 and !fin) return;
         if (self.state != .established) {
@@ -413,14 +440,10 @@ pub const Conn = struct {
         if (seqLt(seg.seq, self.rcv_nxt)) {
             // Cut off the bytes that came before.
             const skip: usize = self.rcv_nxt -% seg.seq;
-            if (skip > data.len or (skip == data.len and !fin)) {
-                self.ack_now = true;
-                return;
-            }
+            if (skip > data.len or (skip == data.len and !fin)) return self.dupAck(stack);
             data = data[skip..];
         } else if (seg.seq != self.rcv_nxt) {
-            self.ack_now = true;
-            return;
+            return self.dupAck(stack);
         }
         const n = self.rx.write(data);
         self.rcv_nxt +%= @intCast(n);
@@ -436,11 +459,12 @@ pub const Conn = struct {
         }
         if (n == 0) return;
         self.unacked +|= 1;
+        self.fresh = true;
         if (seg.has(flag.psh)) self.ack_now = true;
-        if (self.ack_at == idle) self.ack_at = self.now + delayed_ack_ms;
     }
 
     pub fn output(self: *Conn, stack: anytype) void {
+        defer self.fresh = false;
         switch (self.state) {
             .closed, .listen => return,
             .syn_received, .established, .close_wait, .last_ack => {},
@@ -449,7 +473,7 @@ pub const Conn = struct {
         if (self.snd_nxt != self.snd_una and self.now >= self.rto_at) {
             self.tries += 1;
             if (self.tries >= max_tries) {
-                sendReset(stack, self.peer, self.port, self.peer_port, self.snd_nxt, 0, flag.rst);
+                sendReset(stack, self.peer, self.port, self.peer_port, self.snd_una, 0, flag.rst);
                 self.toListen();
                 return;
             }
@@ -501,7 +525,7 @@ pub const Conn = struct {
 
     fn ackDue(self: *Conn) bool {
         if (self.ack_now or self.unacked >= 2) return true;
-        if (self.unacked == 1 and self.now >= self.ack_at) return true;
+        if (self.unacked == 1 and !self.fresh) return true;
         // A window update when the window opens past two segments or past half the ring.
         const window = self.windowField();
         return (self.adv_window < 2 * mss and window >= 2 * mss) or
@@ -530,7 +554,6 @@ pub const Conn = struct {
         }
         self.ack_now = false;
         self.unacked = 0;
-        self.ack_at = idle;
         self.adv_window = window;
         return true;
     }
@@ -694,7 +717,6 @@ test "100 KiB in order comes out of rxByte and the window opens again" {
             sent += n;
         }
         peer.stack.poll();
-        clock += delayed_ack_ms;
         peer.stack.poll();
         while (peer.take()) |seg| try testing.expectEqual(@as(usize, 0), seg.data.len);
         try testing.expectEqual(peer.snd, peer.acked);
@@ -807,7 +829,9 @@ test "10 KiB from txByte goes out in MSS segments and 8 lost ACKs end in a reset
     peer.stack.poll();
     const reset = peer.take().?;
     try testing.expectEqual(flag.rst, reset.flags);
-    try testing.expectEqual(our_iss +% 1 +% total, reset.seq);
+    // The peer acked nothing, so its rcv_nxt is our snd_una and an RFC 5961 peer takes this reset.
+    try testing.expectEqual(peer.rcv, reset.seq);
+    try testing.expectEqual(our_iss +% 1, reset.seq);
     try testing.expectEqual(null, peer.take());
     try testing.expectEqual(State.listen, peer.conn().state);
     try testing.expectEqual(@as(u32, 0), peer.conn().txFree());
@@ -902,7 +926,8 @@ test "a SYN from a new peer port takes over the connection and counts a new gene
     peer.conn().txByte('x');
     peer.stack.poll();
     _ = peer.take().?;
-    const old_nxt = peer.conn().snd_nxt;
+    const last_ack = peer.rcv;
+    try testing.expect(peer.conn().snd_nxt != last_ack);
     try testing.expectEqual(@as(u32, 1), peer.conn().generation);
 
     clock = 5;
@@ -914,7 +939,7 @@ test "a SYN from a new peer port takes over the connection and counts a new gene
     const reset = peer.take().?;
     try testing.expectEqual(flag.rst, reset.flags);
     try testing.expectEqual(@as(u16, 40000), reset.dport);
-    try testing.expectEqual(old_nxt, reset.seq);
+    try testing.expectEqual(last_ack, reset.seq);
     const syn_ack = peer.take().?;
     try testing.expectEqual(flag.syn | flag.ack, syn_ack.flags);
     try testing.expectEqual(@as(u16, 40001), syn_ack.dport);
@@ -980,14 +1005,14 @@ test "a FIN goes to close_wait, our FIN waits for the reads, and its ACK goes ba
     try testing.expectEqual(null, peer.take());
 }
 
-test "one segment waits for the next poll after 1 ms, a push and a second segment get an ACK at once" {
+test "one segment gets its ACK on the next poll with no new segment, a push and a second segment get an ACK at once" {
     var peer: Peer = .{};
     peer.init();
     try peer.connect(mss);
     peer.send(flag.ack, "one");
     peer.stack.poll();
     try testing.expectEqual(null, peer.take());
-    clock += delayed_ack_ms;
+    // No time passes: the empty poll alone sends the ACK.
     peer.stack.poll();
     try testing.expectEqual(peer.snd, peer.take().?.ack);
 
@@ -1069,4 +1094,56 @@ test "at most 8 segments are in flight and an ACK lets more go" {
     peer.stack.poll();
     try testing.expectEqual(our_iss +% 1 +% 8 * mss, peer.take().?.seq);
     try testing.expectEqual(null, peer.take());
+}
+
+test "three out of order segments in one poll give three duplicate ACKs" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    const start = peer.snd;
+    peer.segment(our_port, flag.ack, start +% 100, "b", null);
+    peer.segment(our_port, flag.ack, start +% 200, "c", null);
+    peer.segment(our_port, flag.ack, start +% 300, "d", null);
+    peer.stack.poll();
+    var acks: usize = 0;
+    while (peer.take()) |seg| : (acks += 1) try testing.expectEqual(start, seg.ack);
+    try testing.expectEqual(@as(usize, 3), acks);
+}
+
+test "a stale segment with a bogus ACK gets a duplicate ACK and its ACK is not used" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    for (0..100) |i| peer.conn().txByte(pattern(i));
+    peer.stack.poll();
+    _ = peer.take().?;
+    const start = peer.snd;
+    peer.rcv = our_iss +% 1 +% 100;
+    peer.window = 7;
+    peer.segment(our_port, flag.ack, start -% 5000, "old", null);
+    peer.stack.poll();
+    const ack = peer.take().?;
+    try testing.expectEqual(start, ack.ack);
+    try testing.expectEqual(@as(usize, 0), ack.data.len);
+    try testing.expectEqual(null, peer.take());
+    try testing.expectEqual(our_iss +% 1, peer.conn().snd_una);
+    try testing.expectEqual(@as(usize, 100), peer.conn().tx.len);
+    try testing.expectEqual(@as(u32, max_window), peer.conn().peer_window);
+    try testing.expectEqual(null, peer.conn().rxByte());
+}
+
+test "an older segment that comes late does not change the peer window" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    const start = peer.snd;
+    peer.window = 30000;
+    peer.send(flag.ack | flag.psh, "ab");
+    peer.send(flag.ack | flag.psh, "cd");
+    peer.window = 1000;
+    peer.segment(our_port, flag.ack | flag.psh, start, "abcde", null);
+    peer.stack.poll();
+    try testing.expectEqual(@as(u32, 30000), peer.conn().peer_window);
+    try testing.expectEqual(start +% 5, peer.conn().rcv_nxt);
+    for ("abcde") |expected| try testing.expectEqual(expected, peer.conn().rxByte().?);
 }
