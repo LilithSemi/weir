@@ -1,0 +1,122 @@
+//! IPv4 headers and the internet checksum.
+
+const std = @import("std");
+
+/// An address in network order.
+pub const Ip4 = [4]u8;
+
+pub const header_len = 20;
+pub const broadcast: Ip4 = @splat(0xff);
+pub const any: Ip4 = @splat(0);
+
+pub const Protocol = enum(u8) {
+    icmp = 1,
+};
+
+pub const Packet = struct {
+    src: Ip4,
+    dst: Ip4,
+    protocol: Protocol,
+    payload: []const u8,
+};
+
+pub const ParseError = error{ Short, Version, Fragment, Checksum, Protocol };
+
+/// The one's complement sum of RFC 1071 over the bytes of all parts in sequence.
+/// `initial` adds a sum made before, for example of a pseudo header.
+pub fn checksum(parts: []const []const u8, initial: u32) u16 {
+    var sum: u64 = initial;
+    var high = true;
+    for (parts) |part| {
+        for (part) |byte| {
+            sum += if (high) @as(u64, byte) << 8 else byte;
+            high = !high;
+        }
+    }
+    while (sum >> 16 != 0) sum = (sum & 0xffff) + (sum >> 16);
+    return ~@as(u16, @intCast(sum));
+}
+
+/// Bytes after the total length, such as Ethernet padding, are not in the payload.
+pub fn parse(bytes: []const u8) ParseError!Packet {
+    if (bytes.len < header_len) return error.Short;
+    if (bytes[0] >> 4 != 4) return error.Version;
+    const ihl = @as(usize, bytes[0] & 0x0f) * 4;
+    const total = std.mem.readInt(u16, bytes[2..4], .big);
+    if (ihl < header_len or total < ihl or total > bytes.len) return error.Short;
+    // More fragments (0x2000) or a fragment offset.
+    if (std.mem.readInt(u16, bytes[6..8], .big) & 0x3fff != 0) return error.Fragment;
+    if (checksum(&.{bytes[0..ihl]}, 0) != 0) return error.Checksum;
+    return .{
+        .src = bytes[12..16].*,
+        .dst = bytes[16..20].*,
+        .protocol = std.enums.fromInt(Protocol, bytes[9]) orelse return error.Protocol,
+        .payload = bytes[ihl..total],
+    };
+}
+
+pub fn writeHeader(buf: *[header_len]u8, src: Ip4, dst: Ip4, protocol: u8, payload_len: u16, id: u16) void {
+    std.debug.assert(payload_len <= std.math.maxInt(u16) - header_len);
+    buf[0] = 0x45;
+    buf[1] = 0;
+    std.mem.writeInt(u16, buf[2..4], header_len + payload_len, .big);
+    std.mem.writeInt(u16, buf[4..6], id, .big);
+    // Do not fragment.
+    std.mem.writeInt(u16, buf[6..8], 0x4000, .big);
+    buf[8] = 64;
+    buf[9] = protocol;
+    buf[10..12].* = .{ 0, 0 };
+    buf[12..16].* = src;
+    buf[16..20].* = dst;
+    std.mem.writeInt(u16, buf[10..12], checksum(&.{buf}, 0), .big);
+}
+
+pub fn toInt(ip: Ip4) u32 {
+    return std.mem.readInt(u32, &ip, .big);
+}
+
+pub fn sameSubnet(a: Ip4, b: Ip4, prefix: u6) bool {
+    std.debug.assert(prefix <= 32);
+    if (prefix == 0) return true;
+    const mask = @as(u32, std.math.maxInt(u32)) << @intCast(32 - @as(u32, prefix));
+    return toInt(a) & mask == toInt(b) & mask;
+}
+
+const testing = std.testing;
+
+test "checksum of the RFC 1071 example" {
+    try testing.expectEqual(@as(u16, 0x220d), checksum(&.{&.{ 0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7 }}, 0));
+}
+
+test "checksum is the same when the parts split at an odd byte" {
+    const whole = checksum(&.{&.{ 0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7 }}, 0);
+    try testing.expectEqual(whole, checksum(&.{ &.{ 0x00, 0x01, 0xf2 }, &.{ 0x03, 0xf4, 0xf5, 0xf6, 0xf7 } }, 0));
+}
+
+test "checksum pads an odd length with a zero byte" {
+    try testing.expectEqual(checksum(&.{&.{ 0x12, 0x34, 0x56, 0x00 }}, 0), checksum(&.{&.{ 0x12, 0x34, 0x56 }}, 0));
+}
+
+test "a written header parses and its checksum is good" {
+    var buf: [header_len + 3]u8 = undefined;
+    writeHeader(buf[0..header_len], .{ 10, 0, 0, 2 }, .{ 10, 0, 0, 1 }, 1, 3, 7);
+    buf[header_len..].* = .{ 1, 2, 3 };
+    const packet = try parse(&buf);
+    try testing.expectEqual(Ip4{ 10, 0, 0, 2 }, packet.src);
+    try testing.expectEqual(Ip4{ 10, 0, 0, 1 }, packet.dst);
+    try testing.expectEqual(Protocol.icmp, packet.protocol);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, packet.payload);
+}
+
+test "a header with a total length past the bytes is short" {
+    var buf: [header_len]u8 = undefined;
+    writeHeader(&buf, any, broadcast, 1, 4, 0);
+    try testing.expectError(error.Short, parse(&buf));
+}
+
+test "subnet match with a 24 bit prefix" {
+    try testing.expect(sameSubnet(.{ 192, 168, 1, 9 }, .{ 192, 168, 1, 200 }, 24));
+    try testing.expect(!sameSubnet(.{ 192, 168, 1, 9 }, .{ 192, 168, 2, 9 }, 24));
+    try testing.expect(sameSubnet(.{ 1, 2, 3, 4 }, .{ 5, 6, 7, 8 }, 0));
+    try testing.expect(!sameSubnet(.{ 1, 2, 3, 4 }, .{ 1, 2, 3, 5 }, 32));
+}

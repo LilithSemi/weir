@@ -342,6 +342,7 @@ pub fn build(b: *std.Build) void {
         "src/fsbl/ddr3_window.zig",
         "src/fsbl/spd_info.zig",
         "src/layout.zig",
+        "src/net/core.zig",
         "src/net/esp_at_test.zig",
         "src/net/line.zig",
         "src/smbios/structs.zig",

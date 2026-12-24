@@ -1,0 +1,60 @@
+//! Ethernet II frame headers.
+
+const std = @import("std");
+
+pub const Mac = [6]u8;
+
+pub const header_len = 14;
+/// The largest frame without the FCS.
+pub const max_frame = 1514;
+pub const broadcast: Mac = @splat(0xff);
+
+pub const EtherType = enum(u16) {
+    ipv4 = 0x0800,
+    arp = 0x0806,
+};
+
+pub const Frame = struct {
+    dst: Mac,
+    src: Mac,
+    type: EtherType,
+    payload: []const u8,
+};
+
+/// Null when the frame is too short or carries a type that the stack does not use.
+pub fn parse(frame: []const u8) ?Frame {
+    if (frame.len < header_len) return null;
+    const raw = std.mem.readInt(u16, frame[12..14], .big);
+    return .{
+        .dst = frame[0..6].*,
+        .src = frame[6..12].*,
+        .type = std.enums.fromInt(EtherType, raw) orelse return null,
+        .payload = frame[header_len..],
+    };
+}
+
+pub fn writeHeader(buf: *[header_len]u8, dst: Mac, src: Mac, ether_type: EtherType) void {
+    buf[0..6].* = dst;
+    buf[6..12].* = src;
+    std.mem.writeInt(u16, buf[12..14], @backingInt(ether_type), .big);
+}
+
+const testing = std.testing;
+
+test "a header that is written parses back" {
+    var buf: [header_len + 2]u8 = undefined;
+    writeHeader(buf[0..header_len], broadcast, .{ 2, 0, 0, 0, 0, 1 }, .arp);
+    buf[header_len..].* = .{ 0xaa, 0xbb };
+    const frame = parse(&buf).?;
+    try testing.expectEqual(broadcast, frame.dst);
+    try testing.expectEqual(Mac{ 2, 0, 0, 0, 0, 1 }, frame.src);
+    try testing.expectEqual(EtherType.arp, frame.type);
+    try testing.expectEqualSlices(u8, &.{ 0xaa, 0xbb }, frame.payload);
+}
+
+test "an IPv6 frame and a short frame do not parse" {
+    var buf: [header_len]u8 = @splat(0);
+    std.mem.writeInt(u16, buf[12..14], 0x86dd, .big);
+    try testing.expectEqual(null, parse(&buf));
+    try testing.expectEqual(null, parse(buf[0 .. header_len - 1]));
+}
