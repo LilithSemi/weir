@@ -1,0 +1,7 @@
+# `reset -s` shuts down through SBI SRST. With the QEMU virt tree the
+# shutdown ends QEMU.
+timeout 60
+expect fs0:\>
+send reset -s
+expect reset: shutdown
+exited

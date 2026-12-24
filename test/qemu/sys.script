@@ -1,0 +1,34 @@
+# The system commands of the Weir Shell. QEMU virt has its test device at
+# 0x100000, and a read of it gives 0.
+timeout 60
+expect fs0:\>
+send help
+expect memmap list the memory map
+expect dh     list the handles and their protocols
+expect dmpstore dump the EFI variables
+expect reset  reset (-c, -w) or shut down (-s) the system
+send mm 0x100000 -w 4
+expect 0x0000000000100000: 0x00000000
+send mm 0x100000 0x0 -w 4
+expect write 0x00000000 to 0x0000000000100000
+expect fs0:\>
+send mm 0x100001 -w 4
+expect mm: invalid_parameter
+send mm 0x100000 0x100 -w 1
+expect mm: invalid_parameter
+send mm 0x100000 -w 3
+expect mm: invalid_parameter
+send memmap
+expect conventional
+expect fs0:\>
+send dh
+expect SimpleFileSystem
+expect LoadedImage
+expect fs0:\>
+send dmpstore
+expect variables
+expect fs0:\>
+send reset -x
+expect reset: invalid_parameter
+send reset -s
+expect reset: shutdown

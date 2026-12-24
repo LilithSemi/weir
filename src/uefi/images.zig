@@ -93,6 +93,12 @@ pub const Table = struct {
         return null;
     }
 
+    /// The slot of the handle at `addr`. An address from an app that is not a
+    /// handle gives null, before any cast.
+    pub fn findAddress(t: *Table, addr: usize) ?*Slot {
+        return t.find(handledb.fromAddress(addr) orelse return null);
+    }
+
     /// Frees the slot and its handle. The slot must not run.
     pub fn release(t: *Table, s: *Slot) void {
         std.debug.assert(s.used and !s.running and t.current != s);
@@ -181,6 +187,18 @@ test "find gives the slot of a handle and nothing after release" {
     try testing.expectEqual(s, t.find(h).?);
     t.release(s);
     try testing.expect(t.find(h) == null);
+}
+
+test "a bad handle address finds no slot" {
+    var t: Table = .{};
+    const s = t.claim().?;
+    const addr = @intFromPtr(s.handle.?);
+    try testing.expectEqual(s, t.findAddress(addr).?);
+    try testing.expect(t.findAddress(addr + 1) == null);
+    try testing.expect(t.findAddress(0) == null);
+    try testing.expect(t.findAddress(@intFromPtr(&t)) == null);
+    t.release(s);
+    try testing.expect(t.findAddress(addr) == null);
 }
 
 test "a started driver stays and an app or an unstarted driver is freed" {

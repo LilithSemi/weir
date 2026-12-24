@@ -8,6 +8,7 @@
 //!   byte <hex>      write one byte, such as 1b for ESC
 //!   sendUntil <hex> <text>
 //!                   write the byte again every 10 ms until the text arrives
+//!   exited          wait until QEMU closes its output
 //!   timeout <s>     set the timeout of the next expect, the default is 30
 //! A line that starts with `#` is a comment.
 //!
@@ -156,6 +157,16 @@ fn runScript(
                     return;
                 }
             }
+        } else if (std.mem.eql(u8, line, "exited")) {
+            const result = waitExit(io, multi, .{ .duration = .{
+                .raw = .fromSeconds(timeout_s),
+                .clock = .awake,
+            } });
+            timeout_s = default_timeout_s;
+            if (result) |reason| {
+                failure.* = .{ .reason = reason, .expected = "the end of the output" };
+                return;
+            }
         } else if (std.mem.startsWith(u8, line, "expect ")) {
             const text = line["expect ".len..];
             const result = expect(io, multi, &matched, text, .{ .duration = .{
@@ -198,6 +209,20 @@ fn expect(
         multi.fill(1, deadline) catch |err| switch (err) {
             error.Timeout => return reason_timeout,
             error.EndOfStream => return "qemu exited while waiting for",
+            else => return "cannot read qemu output while waiting for",
+        };
+        multi.checkAnyError() catch return "cannot read qemu output while waiting for";
+    }
+}
+
+/// Returns null when QEMU closed its output, or the reason it did not.
+fn waitExit(io: Io, multi: *Io.File.MultiReader, timeout: Io.Timeout) ?[]const u8 {
+    const deadline = timeout.toDeadline(io);
+    while (true) {
+        if (multi.reader(0).buffered().len > output_limit) return "output over the 4 MiB limit";
+        multi.fill(1, deadline) catch |err| switch (err) {
+            error.Timeout => return reason_timeout,
+            error.EndOfStream => return null,
             else => return "cannot read qemu output while waiting for",
         };
         multi.checkAnyError() catch return "cannot read qemu output while waiting for";

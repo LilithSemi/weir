@@ -635,9 +635,13 @@ pub fn build(b: *std.Build) void {
             if (disk != null and !(disk_tools and dtb_path != null)) {
                 continue;
             }
+            // reset.script needs the poweroff device of the QEMU virt tree.
+            if (std.mem.eql(u8, name, "reset.script") and dtb_path == null) {
+                continue;
+            }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "return.script", "shell.script", "zurl.script" }) |s| {
+            const needs_apps = for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {

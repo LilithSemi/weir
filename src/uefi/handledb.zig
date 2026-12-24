@@ -12,7 +12,7 @@ const MAX_HANDLES = 32;
 pub const max_handles = MAX_HANDLES;
 const MAX_PROTOCOLS = 8;
 
-const ProtocolEntry = struct {
+pub const ProtocolEntry = struct {
     guid: [16]u8,
     interface: *anyopaque,
 };
@@ -124,4 +124,32 @@ pub fn locateHandles(guid: *const uefi.Guid, buf: []*Handle) usize {
         }
     }
     return n;
+}
+
+/// Fill `buf` with every handle. Returns the count, as locateHandles does.
+pub fn allHandles(buf: []*Handle) usize {
+    ensureInit();
+    var n: usize = 0;
+    for (&handles) |*h| {
+        if (!h.used) continue;
+        if (n < buf.len) buf[n] = h;
+        n += 1;
+    }
+    return n;
+}
+
+/// The protocols on `handle`, or null for a handle that is not valid.
+pub fn protocols(handle: *Handle) ?[]const ProtocolEntry {
+    if (!isValid(handle)) return null;
+    return handle.protocols[0..handle.count];
+}
+
+/// The handle at `addr`, or null when `addr` is not one of our handles. It
+/// checks the address before the cast, so a bad pointer from an app is safe.
+pub fn fromAddress(addr: usize) ?*Handle {
+    const base = @intFromPtr(&handles[0]);
+    if (addr < base or addr >= base + @sizeOf(Handle) * MAX_HANDLES) return null;
+    if ((addr - base) % @sizeOf(Handle) != 0) return null;
+    const h: *Handle = @ptrFromInt(addr);
+    return if (h.used) h else null;
 }

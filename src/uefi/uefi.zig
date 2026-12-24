@@ -272,7 +272,20 @@ fn locateProtocol(
     return not_found;
 }
 
-/// LocateHandle (by-protocol): fill the caller's buffer with matching handles.
+const search_all_handles: u32 = 0;
+const search_by_protocol: u32 = 2;
+
+/// The handles of a LocateHandle search, or null for a search type that Weir
+/// does not do. A search by protocol needs a GUID.
+fn findHandles(search_type: u32, guid: ?*const uefi.Guid, buf: []*handledb.Handle) ?usize {
+    return switch (search_type) {
+        search_all_handles => handledb.allHandles(buf),
+        search_by_protocol => handledb.locateHandles(guid orelse return null, buf),
+        else => null,
+    };
+}
+
+/// LocateHandle: fill the caller's buffer with matching handles.
 fn locateHandle(
     search_type: u32,
     guid: ?*const uefi.Guid,
@@ -280,11 +293,9 @@ fn locateHandle(
     buffer_size: *usize,
     buffer: ?[*]uefi.Handle,
 ) callconv(.c) usize {
-    _ = search_type;
     _ = key;
-    const g = guid orelse return @backingInt(Status.invalid_parameter);
     var tmp: [32]*handledb.Handle = undefined;
-    const n = handledb.locateHandles(g, &tmp);
+    const n = findHandles(search_type, guid, &tmp) orelse return @backingInt(Status.invalid_parameter);
     const needed = n * @sizeOf(uefi.Handle);
     if (buffer == null or buffer_size.* < needed) {
         buffer_size.* = needed;
@@ -304,11 +315,9 @@ fn locateHandleBuffer(
     num: *usize,
     buffer: *[*]uefi.Handle,
 ) callconv(.c) usize {
-    _ = search_type;
     _ = key;
-    const g = guid orelse return @backingInt(Status.invalid_parameter);
     var tmp: [32]*handledb.Handle = undefined;
-    const n = handledb.locateHandles(g, &tmp);
+    const n = findHandles(search_type, guid, &tmp) orelse return @backingInt(Status.invalid_parameter);
     if (n == 0) return not_found;
     var out: ?*anyopaque = null;
     if (allocatePool(@backingInt(tables.MemoryType.boot_services_data), n * @sizeOf(uefi.Handle), &out) != ok) {
@@ -319,6 +328,26 @@ fn locateHandleBuffer(
     while (i < n) : (i += 1) handles[i] = @ptrCast(tmp[i]);
     buffer.* = handles;
     num.* = n;
+    return ok;
+}
+
+/// ProtocolsPerHandle: the GUIDs on a handle, in a pool buffer.
+fn protocolsPerHandle(
+    handle: ?uefi.Handle,
+    buffer: *[*]*const uefi.Guid,
+    count: *usize,
+) callconv(.c) usize {
+    const h = handledb.fromAddress(@intFromPtr(handle orelse return @backingInt(Status.invalid_parameter))) orelse
+        return @backingInt(Status.invalid_parameter);
+    const entries = handledb.protocols(h) orelse return @backingInt(Status.invalid_parameter);
+    var out: ?*anyopaque = null;
+    if (allocatePool(@backingInt(tables.MemoryType.boot_services_data), @max(entries.len, 1) * @sizeOf(*const uefi.Guid), &out) != ok) {
+        return @backingInt(Status.out_of_resources);
+    }
+    const guids: [*]*const uefi.Guid = @ptrCast(@alignCast(out.?));
+    for (entries, 0..) |*e, i| guids[i] = @ptrCast(@alignCast(&e.guid));
+    buffer.* = guids;
+    count.* = entries.len;
     return ok;
 }
 
@@ -856,13 +885,13 @@ fn exitApp(
     data: ?*const anyopaque,
 ) callconv(.c) usize {
     tr("exit");
-    const h: *handledb.Handle = @ptrCast(@alignCast(image));
     // The first image has no StartImage call to return to. Its Exit does what
     // a return from its entry does.
     if (loaded_images.current == null and image == imageHandle()) {
         if (first_running) image_ctx.restore(&first_ctx, status);
         weirPayloadReturn();
     }
+    const h = handledb.fromAddress(@intFromPtr(image)) orelse return @backingInt(Status.invalid_parameter);
     const slot = loaded_images.exiting(h) orelse return @backingInt(Status.invalid_parameter);
     // Exit data comes with an error status only.
     const keep_data = status != ok and data != null;
@@ -1024,8 +1053,7 @@ fn ticksToUs(ticks: u64) u64 {
 /// here with the status. A kernel that calls ExitBootServices never returns.
 fn startImage(image: uefi.Handle, exit_data_size: ?*usize, exit_data: ?*?*const anyopaque) callconv(.c) usize {
     tr("startImage");
-    const h: *handledb.Handle = @ptrCast(@alignCast(image));
-    const slot = loaded_images.find(h) orelse return @backingInt(Status.invalid_parameter);
+    const slot = loaded_images.findAddress(@intFromPtr(image)) orelse return @backingInt(Status.invalid_parameter);
     if (slot.started) return @backingInt(Status.invalid_parameter);
     slot.exit_data_size = 0;
     slot.exit_data = null;
@@ -1043,8 +1071,7 @@ fn startImage(image: uefi.Handle, exit_data_size: ?*usize, exit_data: ?*?*const 
 /// UnloadImage: free the slot, the handle and the image block of an image
 /// that does not run. A started driver stays in memory.
 fn unloadImage(image: uefi.Handle) callconv(.c) usize {
-    const h: *handledb.Handle = @ptrCast(@alignCast(image));
-    const slot = loaded_images.find(h) orelse return @backingInt(Status.invalid_parameter);
+    const slot = loaded_images.findAddress(@intFromPtr(image)) orelse return @backingInt(Status.invalid_parameter);
     const block = @as([*]const u8, @ptrFromInt(slot.block_start))[0 .. slot.block_end - slot.block_start];
     switch (images.unloadRule(slot.running, slot.started, images.peSubsystem(block))) {
         .running => return @backingInt(Status.invalid_parameter),
@@ -1495,6 +1522,7 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         ._openProtocol = &openProtocol,
         ._locateHandle = &locateHandle,
         ._locateHandleBuffer = &locateHandleBuffer,
+        ._protocolsPerHandle = &protocolsPerHandle,
         ._installProtocolInterface = &installProtocolInterface,
         ._installMultipleProtocolInterfaces = &installMultipleProtocolInterfaces,
         ._loadImage = &loadImage,
