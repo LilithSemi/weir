@@ -11,6 +11,7 @@ pub const any: Ip4 = @splat(0);
 
 pub const Protocol = enum(u8) {
     icmp = 1,
+    tcp = 6,
     udp = 17,
 };
 

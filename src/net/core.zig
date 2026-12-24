@@ -9,6 +9,7 @@ pub const ipv4 = @import("ipv4.zig");
 pub const icmp = @import("icmp.zig");
 pub const udp = @import("udp.zig");
 pub const dhcp = @import("dhcp.zig");
+pub const tcp = @import("tcp.zig");
 
 pub const Ip4 = ipv4.Ip4;
 pub const Mac = eth.Mac;
@@ -27,6 +28,7 @@ pub const Drops = struct {
     ip: u32 = 0,
     icmp: u32 = 0,
     udp: u32 = 0,
+    tcp: u32 = 0,
     tx: u32 = 0,
 };
 
@@ -48,34 +50,38 @@ pub fn Stack(comptime Link: type) type {
         arp: arp.Cache,
         drops: Drops,
         ip_id: u16,
+        tcp: tcp.Conn,
         tx: [eth.max_frame]u8,
 
+        /// The fields are set one by one, so the large `tcp` field is not copied on the stack.
         pub fn init(self: *Self, link: Link, mac: Mac, now_ms: *const fn () u64) void {
-            self.* = .{
-                .link = link,
-                .mac = mac,
-                .cfg = null,
-                .offered = null,
-                .udp_rx = null,
-                .now_ms = now_ms,
-                .arp = .{},
-                .drops = .{},
-                .ip_id = 0,
-                .tx = undefined,
-            };
+            self.link = link;
+            self.mac = mac;
+            self.cfg = null;
+            self.offered = null;
+            self.udp_rx = null;
+            self.now_ms = now_ms;
+            self.arp = .{};
+            self.drops = .{};
+            self.ip_id = 0;
+            self.tcp.init();
         }
 
         pub fn sourceIp(self: *const Self) Ip4 {
             return if (self.cfg) |cfg| cfg.ip else ipv4.any;
         }
 
+        /// While TCP is in use, this reads `now_ms` one time.
         pub fn poll(self: *Self) void {
+            const tcp_on = self.tcp.state != .closed;
+            if (tcp_on) self.tcp.now = self.now_ms();
             var frames: usize = 0;
             while (frames < max_frames_per_poll) : (frames += 1) {
                 const frame = self.link.recv() orelse break;
                 self.handleFrame(frame);
                 self.link.release();
             }
+            if (tcp_on) self.tcp.output(self);
         }
 
         /// False when the frame is not sent. After an ARP miss this sends an
@@ -180,6 +186,7 @@ pub fn Stack(comptime Link: type) type {
             }
             switch (packet.protocol) {
                 .icmp => self.handleIcmp(packet),
+                .tcp => self.tcp.input(self, packet.src, packet.payload),
                 .udp => self.handleUdp(packet),
             }
         }
@@ -232,6 +239,7 @@ test {
     _ = icmp;
     _ = udp;
     _ = dhcp;
+    _ = tcp;
     _ = @import("fake_link.zig");
 }
 
