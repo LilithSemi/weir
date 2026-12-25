@@ -8,8 +8,11 @@ const soc = @import("soc");
 const console = @import("../console/console.zig");
 const gop = @import("../display/gop.zig");
 const early = @import("../display/early.zig");
+const gpu = @import("../virtio/gpu.zig");
+const clint = @import("../arch/riscv/clint.zig");
 const handledb = @import("handledb.zig");
 const page_alloc = @import("page_alloc.zig");
+const timer = @import("timer.zig");
 
 const Status = uefi.Status;
 const Gop = uefi.protocol.GraphicsOutput;
@@ -23,7 +26,7 @@ const State = struct {
     installed: bool = false,
 };
 
-var states: [soc.displays.len]State = @splat(.{
+var states: [early.count]State = @splat(.{
     .protocol = .{
         ._query_mode = &queryMode,
         ._set_mode = &setMode,
@@ -33,6 +36,11 @@ var states: [soc.displays.len]State = @splat(.{
 });
 
 var pool: ?*page_alloc.Pool = null;
+
+// The virtio-gpu shows the framebuffer only after a present, so a timer
+// presents it 30 times a second until ExitBootServices.
+var refresh: timer.Timer = .{};
+const refresh_ticks = 333_333 * soc.timebase_hz / 10_000_000;
 
 /// Reserves the framebuffer of each display and installs the protocol. Call
 /// when the page pool is new, before the first allocation of a loader.
@@ -65,11 +73,34 @@ pub fn setup(pages: *page_alloc.PageAllocator, memory_pool: *page_alloc.Pool) vo
             state.installed = handledb.install(null, &Gop.guid, @ptrCast(&state.protocol)) != null;
         }
     }
+    if (early.gpu_slots == 0) return;
+    refresh.cancel();
+    if (states[soc.displays.len].surface != null) refresh.armPeriodic(clint.time(), refresh_ticks);
+}
+
+/// Presents the virtio-gpu framebuffer when the refresh is due.
+pub fn poll(now: u64) void {
+    if (early.gpu_slots == 0) return;
+    if (refresh.take(now)) {
+        gpu.present();
+        refresh.catchUp(clint.time());
+    }
+}
+
+/// Stops the refresh. After this, the OS must use its own virtio-gpu driver.
+pub fn stop() void {
+    if (early.gpu_slots == 0) return;
+    refresh.cancel();
 }
 
 /// Forget the protocol handles. Call after a handle database reset.
 pub fn reset() void {
     for (&states) |*state| state.installed = false;
+}
+
+fn presentOn(state: *const State) void {
+    if (early.gpu_slots == 0) return;
+    if (early.isGpu(state - &states[0])) gpu.present();
 }
 
 const tag: page_alloc.Tag = .{ .kind = .reserved, .owner = .firmware };
@@ -99,6 +130,7 @@ fn setMode(self: *Gop, number: u32) callconv(uefi.cc) Status {
     const surface = state.surface orelse return .device_error;
     if (number != 0) return .unsupported;
     surface.clear();
+    presentOn(state);
     return .success;
 }
 
@@ -118,5 +150,7 @@ fn blt(
     const surface = state.surface orelse return .device_error;
     surface.blt(buffer, operation, source_x, source_y, dest_x, dest_y, width, height, delta) catch
         return .invalid_parameter;
+    // A read from the screen does not change it.
+    if (operation != .blt_video_to_blt_buffer) presentOn(state);
     return .success;
 }

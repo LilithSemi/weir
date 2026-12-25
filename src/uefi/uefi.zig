@@ -805,6 +805,7 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     if (map_key != pages.generation) return @backingInt(Status.invalid_parameter);
     // The application takes over the machine. Only the variable services stay.
     // A second call does the same work again, so a retry is safe.
+    display.stop();
     rt.seal();
     // From here the first image cannot go back to the boot manager.
     mode.endImageReturn();
@@ -1141,6 +1142,7 @@ fn pollTimers() void {
     in_timer_notify = true;
     defer in_timer_notify = false;
     const now = clint.time();
+    display.poll(now);
     for (&events) |*e| {
         if (!e.used or !e.is_timer or !e.notify_signal) continue;
         const f = e.notify_fn orelse continue;

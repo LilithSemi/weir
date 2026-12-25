@@ -212,6 +212,15 @@ each:
 [display] 640x480 r5g6b5, framebuffer at 81f10000
 ```
 
+### virtio-gpu
+
+When the tree has `virtio,mmio` nodes, Weir also looks for a virtio-gpu, such
+as QEMU `-device virtio-gpu-device`. Weir uses the first one that starts. Its
+display comes after the `harbor,display` nodes and uses x8r8g8b8 at the size
+that the device gives. Weir copies the framebuffer to the screen after each
+`Blt` and `SetMode`, and 30 times a second until `ExitBootServices`. Then the
+copies stop. The OS must have its own virtio-gpu driver to show a picture.
+
 ### Boot splash
 
 Weir draws a BMP at the center of each display when it turns the display on.
@@ -223,8 +232,9 @@ An image larger than a screen is not drawn on that screen, and Weir prints:
 [display] the splash of 320x200 is larger than the screen
 ```
 
-The image is in the firmware only when the tree has a display node. The ACPI
-BGRT table tells the OS where the image is, see [acpi.md](acpi.md).
+The image is in the firmware only when the tree has a display node or a
+`virtio,mmio` node. The ACPI BGRT table tells the OS where the image is, see
+[acpi.md](acpi.md).
 
 When the tree has a `simple-framebuffer` node, the FSBL writes zeros to the
 memory of its first `reg` entry after the memory bring-up and prints
