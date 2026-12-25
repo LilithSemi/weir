@@ -27,8 +27,9 @@ pub const Framebuffer = struct {
 pub const image: ?bmp.Image = if (count == 0) null else bmp.parse(@embedFile("boot_splash")) catch |err|
     @compileError("the boot splash is not an uncompressed 24 or 32 bit BMP: " ++ @errorName(err));
 
-/// One slot for the virtio-gpu after the harbor displays, when the tree has virtio-mmio.
-pub const gpu_slots: usize = @intFromBool(soc.virtio_count > 0);
+/// One slot for the virtio-gpu after the harbor displays, when the tree has
+/// virtio-mmio or a PCI host.
+pub const gpu_slots: usize = @intFromBool(soc.virtio_count > 0 or soc.pci_host != null);
 pub const count = soc.displays.len + gpu_slots;
 
 pub fn isGpu(index: usize) bool {
