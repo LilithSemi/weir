@@ -259,6 +259,9 @@ pub const Conn = struct {
     snd_wl1: u32,
     snd_wl2: u32,
     adv_window: u32,
+    /// The most window to advertise. A link that holds few frames sets it
+    /// lower, so a burst from the peer does not overflow its receive ring.
+    window_cap: u16,
     arp_retry_at: u64,
     /// Set by the user of the connection when the peer proved who it is. A
     /// peer that did not gets no probe. A SYN from a new peer takes its place
@@ -290,6 +293,7 @@ pub const Conn = struct {
         self.locked = ipv4.any;
         self.locked_until = 0;
         self.now = 0;
+        self.window_cap = max_window;
         self.clearConnection();
     }
 
@@ -391,7 +395,7 @@ pub const Conn = struct {
     }
 
     fn windowField(self: *const Conn) u16 {
-        return @intCast(@min(self.rx.free(), max_window));
+        return @intCast(@min(self.rx.free(), self.window_cap));
     }
 
     pub fn input(self: *Conn, stack: anytype, src: Ip4, bytes: []const u8) void {
@@ -631,10 +635,10 @@ pub const Conn = struct {
     fn ackDue(self: *Conn) bool {
         if (self.ack_now or self.unacked >= 2) return true;
         if (self.unacked == 1 and !self.fresh) return true;
-        // A window update when the window opens past two segments or past half the ring.
+        // A window update when the window opens past two segments or past half the cap.
         const window = self.windowField();
         return (self.adv_window < 2 * mss and window >= 2 * mss) or
-            (self.adv_window < rx_window / 2 and window >= rx_window / 2);
+            (self.adv_window < self.window_cap / 2 and window >= self.window_cap / 2);
     }
 
     /// Sends a segment at `snd_nxt` with the ACK of `rcv_nxt`.
@@ -848,6 +852,23 @@ test "100 KiB in order comes out of rxByte and the window opens again" {
     try testing.expect(closed_window and reopened);
     try testing.expectEqual(@as(usize, total), got);
     try testing.expectEqual(peer.snd, peer.conn().rcv_nxt);
+}
+
+test "the advertised window stays at the cap while the ring has more room" {
+    var peer: Peer = .{};
+    peer.init();
+    const cap = 4 * mss;
+    peer.conn().window_cap = cap;
+    try peer.connect(mss);
+    try testing.expectEqual(@as(u16, cap), peer.our_window);
+    var data: [mss]u8 = undefined;
+    for (&data, 0..) |*byte, i| byte.* = pattern(i);
+    for (0..4) |_| peer.send(flag.ack, &data);
+    peer.stack.poll();
+    while (peer.take()) |_| {}
+    try testing.expectEqual(peer.snd, peer.acked);
+    try testing.expectEqual(@as(u16, cap), peer.our_window);
+    try testing.expectEqual(@as(usize, cap), peer.conn().rx.len);
 }
 
 test "a lost segment repeats the ACK and the data comes out in order when it comes again" {

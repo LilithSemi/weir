@@ -131,7 +131,7 @@ The TCP stack serves one client with these limits:
 | Item | Value |
 |---|---|
 | Segment size (MSS) | 1460 bytes. |
-| Receive window | 64 KiB. |
+| Receive window | 64 KiB of buffer. Weir advertises at most 14 segments (20440 bytes), so a burst fits in the 16 receive frames of the MAC. |
 | Retransmit | After 200 ms, 8 tries, then an RST. |
 | HELLO deadline | 5 s after the handshake. |
 | Lock after a missed deadline | 5 s for the address of that peer. |

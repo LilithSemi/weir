@@ -106,6 +106,9 @@ const Net = struct {
     const dhcp_timeout_ms = 10_000;
     /// A client that sends no right HELLO in this time after the handshake gets an RST.
     const hello_timeout_ms = 5000;
+    /// The peer can send no more than the MAC can hold while the poll loop is
+    /// busy. Two frames stay free for ARP and other traffic.
+    const window_cap = (conduit.driver.harbor_eth.rx_count - 2) * core.tcp.mss;
 
     var stack: Stack = undefined;
     var tcp_srv: server.Server(tcp_port.Port) = undefined;
@@ -144,6 +147,7 @@ const Net = struct {
                     return .{ .err = .no_link };
                 };
                 stack.init(dev, mac, nowMs);
+                stack.tcp.window_cap = window_cap;
                 state = .bound;
                 if (!waitLink()) return .{ .err = .no_link };
             },
