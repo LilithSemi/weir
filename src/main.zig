@@ -31,6 +31,7 @@ const update_serial = @import("update/serial.zig");
 const update_uart = @import("update/uart.zig");
 const sd_trace = @import("drivers/sd_trace.zig");
 const early_display = @import("display/early.zig");
+const pci = @import("pci/pci.zig");
 const sdhci = @import("drivers/sdhci.zig");
 const netboot = @import("net/netboot.zig");
 const ctrl_proto = @import("rcp/ctrl_proto.zig");
@@ -85,6 +86,8 @@ pub fn boot(hartid: usize, dtb: usize) void {
         "[plat] the fsbl found {d} MiB of ram, the tree gives {d} MiB\n",
         .{ size >> 20, soc.ram_size >> 20 },
     ) catch {};
+
+    pci.init();
 
     // The displays start before the slow steps, so the splash shows during them.
     early_display.setup();

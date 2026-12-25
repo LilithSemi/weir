@@ -722,6 +722,9 @@ pub fn build(b: *std.Build) void {
             if (disk != null and !(disk_tools and dtb_path != null)) {
                 continue;
             }
+            if (std.mem.eql(u8, name, "pci.script") and !(disk_tools and dtb_path != null)) {
+                continue;
+            }
             // reset.script needs the poweroff device of the QEMU virt tree, and
             // gpu.script needs its virtio-mmio slots.
             if ((std.mem.eql(u8, name, "reset.script") or std.mem.eql(u8, name, "gpu.script")) and dtb_path == null) {
@@ -746,6 +749,11 @@ pub fn build(b: *std.Build) void {
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
             if (std.mem.eql(u8, name, "gpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
+            if (std.mem.eql(u8, name, "pci.script")) {
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-pci,drive=pcidisk,disable-legacy=on", "-device", "virtio-gpu-pci" });
+            }
             if (uses_vars) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("if=pflash,unit=1,format=raw,file=", blankFlash(b, name));

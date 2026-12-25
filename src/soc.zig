@@ -10,6 +10,8 @@ const conduit = @import("conduit");
 const flash_dt = @import("flash_dt.zig");
 const dt_reg = @import("dt_reg.zig");
 const pci_dt = @import("pci/dt.zig");
+/// The scan code shares one module with the host reader above.
+pub const pci_scan = @import("pci/scan.zig");
 const has_dt = @import("build_options").has_dtb;
 
 // One matcher per SoC device class that Weir bakes in. conduit walks the

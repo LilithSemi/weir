@@ -23,6 +23,7 @@ const pe = @import("../loader/pe.zig");
 const soc = @import("soc");
 const smbios = @import("../smbios/smbios.zig");
 const display = @import("display.zig");
+const pci = @import("../pci/pci.zig");
 const netboot = @import("../net/netboot.zig");
 const unit_id = @import("../drivers/unit_id.zig");
 const acpi_qemu = @import("../acpi/qemu.zig");
@@ -806,6 +807,7 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     // The application takes over the machine. Only the variable services stay.
     // A second call does the same work again, so a retry is safe.
     display.stop();
+    pci.exitBootServices();
     rt.seal();
     // From here the first image cannot go back to the boot manager.
     mode.endImageReturn();

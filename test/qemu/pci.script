@@ -1,0 +1,10 @@
+# Weir scans pci bus 0 and assigns the bars of a virtio disk and a virtio gpu.
+timeout 60
+expect [pci] scanning bus 0 only
+expect [pci] 00:00.0 1b36:0008 class 060000
+expect [pci] 00:01.0 1af4:1042 class 010000
+expect [pci]   bar1 mem32 0x40000000 size 0x1000
+expect [pci]   bar4 mem64 pref 0x400000000 size 0x4000
+expect [pci] 00:02.0 1af4:1050 class 038000
+expect [pci]   bar1 mem32 0x40001000 size 0x1000
+expect [pci]   bar4 mem64 pref 0x400004000 size 0x4000
