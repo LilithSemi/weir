@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const ipv4 = @import("ipv4.zig");
+const copy = @import("copy.zig").copy;
 
 const Ip4 = ipv4.Ip4;
 const assert = std.debug.assert;
@@ -81,8 +82,8 @@ pub fn Ring(comptime size: usize) type {
             const n = @min(data.len, self.free());
             const tail = (self.head + self.len) % size;
             const first = @min(n, size - tail);
-            @memcpy(self.bytes[tail..][0..first], data[0..first]);
-            @memcpy(self.bytes[0 .. n - first], data[first..n]);
+            copy(self.bytes[tail..][0..first], data[0..first]);
+            copy(self.bytes[0 .. n - first], data[first..n]);
             self.len += n;
             return n;
         }

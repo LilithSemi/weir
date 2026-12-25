@@ -238,10 +238,9 @@ pub fn Server(comptime Transport: type) type {
                 .ok => |b| b,
                 .err => |f| return .{ .err = f },
             };
-            // The data sits 9 bytes into the frame. A copy to the aligned
-            // payload lets the SD driver use its multi-block path.
-            const data = self.payload[0..req.data.len];
-            @memcpy(data, req.data);
+            // The decoder puts the data on an 8-byte boundary, so the SD
+            // driver can use its multi-block path with no copy.
+            const data = req.data;
             if (block.writeBlocks(req.lba, @intCast(count), data)) return .{ .ok = "" };
             // Write again block by block to find the block that failed.
             for (0..count) |i| {

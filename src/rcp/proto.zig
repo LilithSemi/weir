@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const crc32 = @import("crc32.zig");
 
 pub const magic = [2]u8{ 0x52, 0x43 };
 pub const header_len = 10;
@@ -64,7 +65,7 @@ pub fn encode(out: []u8, kind: Type, seq: u16, payload: []const u8) error{NoSpac
     @memcpy(out[header_len..][0..payload.len], payload);
 
     const crc_at = header_len + payload.len;
-    const crc = std.hash.Crc32.hash(out[0..crc_at]);
+    const crc = crc32.hash(out[0..crc_at]);
     std.mem.writeInt(u32, out[crc_at..][0..4], crc, .little);
     return total;
 }
@@ -76,9 +77,17 @@ pub const Frame = struct {
 };
 
 pub const Decoder = struct {
-    buf: [header_len + max_payload + trailer_len]u8 = undefined,
+    /// The frame starts `lead` bytes in, so the data of a block write is 8-byte
+    /// aligned and the SD driver can read it with no copy.
+    raw: [lead + header_len + max_payload + trailer_len]u8 align(8) = undefined,
     len: usize = 0,
     delivered: bool = false,
+
+    const lead = (8 - (header_len + BlkWrite.fixed) % 8) % 8;
+
+    fn buf(self: *Decoder) *[header_len + max_payload + trailer_len]u8 {
+        return self.raw[lead..];
+    }
 
     /// Drops any partial frame so the next byte starts a new one.
     pub fn reset(self: *Decoder) void {
@@ -93,25 +102,25 @@ pub const Decoder = struct {
             self.len = 0;
             self.delivered = false;
         }
-        assert(self.len < self.buf.len);
-        self.buf[self.len] = byte;
+        assert(self.len < self.buf().len);
+        self.buf()[self.len] = byte;
         self.len += 1;
 
         while (true) {
-            if (self.buf[0] != magic[0]) {
+            if (self.buf()[0] != magic[0]) {
                 self.dropToMagic();
                 if (self.len == 0) return null;
                 continue;
             }
-            if (self.len >= 2 and self.buf[1] != magic[1]) {
+            if (self.len >= 2 and self.buf()[1] != magic[1]) {
                 self.drop(1);
                 continue;
             }
             if (self.len < header_len) return null;
 
-            const kind = std.enums.fromInt(Type, self.buf[offset_type]);
-            const payload_len = std.mem.readInt(u32, self.buf[offset_len..][0..4], .little);
-            if (kind == null or payload_len > max_payload or self.buf[offset_flags] != 0) {
+            const kind = std.enums.fromInt(Type, self.buf()[offset_type]);
+            const payload_len = std.mem.readInt(u32, self.buf()[offset_len..][0..4], .little);
+            if (kind == null or payload_len > max_payload or self.buf()[offset_flags] != 0) {
                 self.drop(1);
                 continue;
             }
@@ -119,8 +128,8 @@ pub const Decoder = struct {
             const crc_at = header_len + payload_len;
             if (self.len < crc_at + trailer_len) return null;
 
-            const want = std.mem.readInt(u32, self.buf[crc_at..][0..4], .little);
-            if (want != std.hash.Crc32.hash(self.buf[0..crc_at])) {
+            const want = std.mem.readInt(u32, self.buf()[crc_at..][0..4], .little);
+            if (want != crc32.hash(self.buf()[0..crc_at])) {
                 self.drop(1);
                 continue;
             }
@@ -128,8 +137,8 @@ pub const Decoder = struct {
             self.delivered = true;
             return .{
                 .kind = kind.?,
-                .seq = std.mem.readInt(u16, self.buf[offset_seq..][0..2], .little),
-                .payload = self.buf[header_len..crc_at],
+                .seq = std.mem.readInt(u16, self.buf()[offset_seq..][0..2], .little),
+                .payload = self.buf()[header_len..crc_at],
             };
         }
     }
@@ -140,8 +149,8 @@ pub const Decoder = struct {
     /// CRC check runs. Call `advance` with the count of bytes put in.
     pub fn payloadSpace(self: *Decoder) []u8 {
         if (self.delivered or self.len < header_len) return &.{};
-        const payload_len = std.mem.readInt(u32, self.buf[offset_len..][0..4], .little);
-        return self.buf[self.len .. header_len + payload_len + trailer_len - 1];
+        const payload_len = std.mem.readInt(u32, self.buf()[offset_len..][0..4], .little);
+        return self.buf()[self.len .. header_len + payload_len + trailer_len - 1];
     }
 
     pub fn advance(self: *Decoder, count: usize) void {
@@ -151,12 +160,12 @@ pub const Decoder = struct {
 
     fn drop(self: *Decoder, count: usize) void {
         assert(count <= self.len);
-        std.mem.copyForwards(u8, self.buf[0 .. self.len - count], self.buf[count..self.len]);
+        std.mem.copyForwards(u8, self.buf()[0 .. self.len - count], self.buf()[count..self.len]);
         self.len -= count;
     }
 
     fn dropToMagic(self: *Decoder) void {
-        const next = std.mem.indexOfScalarPos(u8, self.buf[0..self.len], 1, magic[0]) orelse self.len;
+        const next = std.mem.indexOfScalarPos(u8, self.buf()[0..self.len], 1, magic[0]) orelse self.len;
         self.drop(next);
     }
 };
@@ -617,6 +626,18 @@ test "BlkWrite round trips" {
     try testing.expectError(error.Truncated, BlkWrite.read(out[0..8]));
 }
 
+test "the data of a decoded block write is 8-byte aligned, also after a resync" {
+    var dec: Decoder = .{};
+    var payload: [9 + 512]u8 = undefined;
+    const n = (BlkWrite{ .dev = 0, .lba = 7, .data = &@as([512]u8, @splat(0x5a)) }).write(&payload);
+    var out: [header_len + payload.len + trailer_len + 3]u8 = undefined;
+    out[0..3].* = .{ 0x00, magic[0], 0x11 };
+    const len = try encode(out[3..], .blk_write, 1, payload[0..n]);
+    const frame = feedAll(&dec, out[0 .. 3 + len]).?;
+    const req = try BlkWrite.read(frame.payload);
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(req.data.ptr) % 8);
+}
+
 test "BlkRead and BlkHash round trip and reject a wrong length" {
     var out: [16]u8 = undefined;
     const n = (BlkRead{ .dev = 1, .lba = 99, .count = 128 }).write(&out);
@@ -748,4 +769,5 @@ test "ErrCode values match the board" {
 
 test {
     _ = @import("proto_vectors.zig");
+    _ = @import("crc32.zig");
 }

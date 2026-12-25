@@ -3,6 +3,7 @@
 const std = @import("std");
 const proto = @import("proto.zig");
 const tcp = @import("../net/tcp.zig");
+const copy = @import("../net/copy.zig").copy;
 
 /// A send that makes no progress for this long resets the connection, so a
 /// peer with a closed window cannot stop the other transports.
@@ -78,8 +79,8 @@ pub const Port = struct {
         if (!p.current()) return 0;
         const n = @min(buf.len, p.conn.rx.len);
         const parts = p.conn.rx.slices(0, n);
-        @memcpy(buf[0..parts[0].len], parts[0]);
-        @memcpy(buf[parts[0].len..][0..parts[1].len], parts[1]);
+        copy(buf[0..parts[0].len], parts[0]);
+        copy(buf[parts[0].len..][0..parts[1].len], parts[1]);
         p.conn.rx.drop(n);
         return n;
     }

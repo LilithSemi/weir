@@ -28,15 +28,43 @@ pub const ParseError = error{ Short, Version, Fragment, Checksum, Protocol };
 /// `initial` adds a sum made before, for example of a pseudo header.
 pub fn checksum(parts: []const []const u8, initial: u32) u16 {
     var sum: u64 = initial;
-    var high = true;
+    var odd = false;
     for (parts) |part| {
-        for (part) |byte| {
-            sum += if (high) @as(u64, byte) << 8 else byte;
-            high = !high;
-        }
+        const s = partSum(part);
+        sum += if (odd) @byteSwap(s) else s;
+        if (part.len % 2 == 1) odd = !odd;
     }
-    while (sum >> 16 != 0) sum = (sum & 0xffff) + (sum >> 16);
-    return ~@as(u16, @intCast(sum));
+    return ~fold(sum);
+}
+
+fn fold(sum: u64) u16 {
+    var s = sum;
+    while (s >> 16 != 0) s = (s & 0xffff) + (s >> 16);
+    return @intCast(s);
+}
+
+/// The folded sum of `bytes` as big-endian 16-bit words from byte 0. The body
+/// adds aligned 64-bit little-endian words. A byte swap of a one's complement
+/// sum gives the sum of the byte-swapped words.
+fn partSum(bytes: []const u8) u16 {
+    const word = @sizeOf(u64);
+    var sum: u64 = 0;
+    var i: usize = 0;
+    while (i < bytes.len and @intFromPtr(bytes.ptr + i) % word != 0) : (i += 1)
+        sum += if (i % 2 == 0) @as(u64, bytes[i]) << 8 else bytes[i];
+    const start = i;
+    var body: u64 = 0;
+    while (bytes.len - i >= word) : (i += word) {
+        const w: *const u64 = @ptrCast(@alignCast(bytes.ptr + i));
+        const v = std.mem.littleToNative(u64, w.*);
+        body +%= v;
+        body += @intFromBool(body < v);
+    }
+    const le = fold((body & 0xffff_ffff) + (body >> 32));
+    sum += if (start % 2 == 0) @byteSwap(le) else le;
+    while (i < bytes.len) : (i += 1)
+        sum += if (i % 2 == 0) @as(u64, bytes[i]) << 8 else bytes[i];
+    return fold(sum);
 }
 
 /// Bytes after the total length, such as Ethernet padding, are not in the payload.
@@ -143,4 +171,31 @@ test "a mask gives its prefix only when its ones are contiguous" {
     try testing.expectEqual(@as(?u6, 23), prefixFromMask(.{ 255, 255, 254, 0 }));
     try testing.expectEqual(null, prefixFromMask(.{ 255, 0, 255, 0 }));
     try testing.expectEqual(null, prefixFromMask(.{ 0, 0, 0, 255 }));
+}
+
+fn byteChecksum(parts: []const []const u8, initial: u32) u16 {
+    var sum: u64 = initial;
+    var high = true;
+    for (parts) |part| for (part) |byte| {
+        sum += if (high) @as(u64, byte) << 8 else byte;
+        high = !high;
+    };
+    return ~fold(sum);
+}
+
+test "checksum matches a byte sum for each alignment, length and split" {
+    var bytes: [80]u8 align(8) = undefined;
+    for (&bytes, 0..) |*b, k| b.* = @truncate(k *% 151 +% 7);
+    for (0..8) |start| for (0..64) |len| for (0..len + 1) |split| {
+        const all = bytes[start..][0..len];
+        const parts = [_][]const u8{ all[0..split], all[split..] };
+        try testing.expectEqual(byteChecksum(&parts, 0x1234), checksum(&parts, 0x1234));
+    };
+}
+
+test "checksum of all ones and all zeros matches a byte sum" {
+    const ones: [40]u8 = @splat(0xff);
+    const zeros: [40]u8 = @splat(0);
+    try testing.expectEqual(byteChecksum(&.{&ones}, 0), checksum(&.{&ones}, 0));
+    try testing.expectEqual(byteChecksum(&.{&zeros}, 0), checksum(&.{&zeros}, 0));
 }

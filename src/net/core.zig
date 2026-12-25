@@ -241,6 +241,7 @@ test {
     _ = dhcp;
     _ = tcp;
     _ = @import("fake_link.zig");
+    _ = @import("copy.zig");
 }
 
 const our_mac: Mac = .{ 0x02, 0, 0, 0, 0, 0x01 };
