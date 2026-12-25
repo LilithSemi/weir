@@ -46,7 +46,7 @@ pub const Bar = struct {
     placed: bool = false,
 };
 
-pub const State = enum { assigned, no_space, bridge };
+pub const State = enum { assigned, no_space, bridge, dead };
 
 pub const Function = struct {
     at: Address,
@@ -213,12 +213,23 @@ fn program(cfg: Config, f: *Function) void {
     cfg.write(f.at, reg_command, if (memory) command | command_memory else command & ~command_memory);
 }
 
-/// Clears bus master on every function, so no device can DMA after the boot.
+/// Clears bus master on every function that is not dead, so no device can DMA
+/// after the boot.
 pub fn exit(cfg: Config, table: *const Table) void {
     for (table.slice()) |f| {
+        if (f.state == .dead) continue;
         const command = cfg.read(f.at, reg_command) & 0xffff;
         cfg.write(f.at, reg_command, command & ~command_bus_master);
     }
+}
+
+/// Marks function `index` dead. Gives false when it was dead already.
+pub fn markDead(table: *Table, index: usize) bool {
+    std.debug.assert(index < table.len);
+    const f = &table.items[index];
+    if (f.state == .dead) return false;
+    f.state = .dead;
+    return true;
 }
 
 pub fn formatFunction(buf: []u8, f: *const Function) []const u8 {
@@ -239,6 +250,10 @@ pub fn formatBar(buf: []u8, index: usize, bar: Bar) []const u8 {
 
 pub fn formatNoSpace(buf: []u8, f: *const Function) []const u8 {
     return std.fmt.bufPrint(buf, "[pci] 00:{x:0>2}.{d} no space\n", .{ f.at.dev, f.at.func }) catch unreachable;
+}
+
+pub fn formatDead(buf: []u8, f: *const Function) []const u8 {
+    return std.fmt.bufPrint(buf, "[pci] 00:{x:0>2}.{d} dead\n", .{ f.at.dev, f.at.func }) catch unreachable;
 }
 
 const testing = std.testing;
@@ -458,4 +473,30 @@ test "sizing restores the old bar value of a function with no space" {
     _ = run(fake.config(), .{ .mem = .{ .cpu = 0x1000_0000, .bus = 0x1000_0000, .size = 0x1000 } }, null, &table);
     try testing.expectEqual(State.no_space, table.items[0].state);
     try testing.expectEqual(@as(u32, 0x5000_0000), functions[0].regs[4]);
+}
+
+test "a dead function is marked once and exit leaves it alone" {
+    var functions = [_]FakeFunction{ endpoint(1, 0, false), endpoint(2, 0, false) };
+    bar32(&functions[0], 0, 0x1000);
+    bar32(&functions[1], 0, 0x1000);
+    var fake = Fake{ .functions = &functions };
+    var table = Table{};
+    _ = run(fake.config(), qemu_windows, null, &table);
+    functions[0].regs[1] |= 0x4;
+    functions[1].regs[1] |= 0x4;
+    try testing.expect(markDead(&table, 0));
+    try testing.expect(!markDead(&table, 0));
+    try testing.expectEqual(State.dead, table.items[0].state);
+    exit(fake.config(), &table);
+    try testing.expectEqual(@as(u32, 0x6), functions[0].regs[1] & 0x7);
+    try testing.expectEqual(@as(u32, 0x2), functions[1].regs[1] & 0x7);
+}
+
+test "the dead line" {
+    var functions = [_]FakeFunction{endpoint(1, 0, false)};
+    var fake = Fake{ .functions = &functions };
+    var table = Table{};
+    _ = run(fake.config(), qemu_windows, null, &table);
+    var buf: [80]u8 = undefined;
+    try testing.expectEqualStrings("[pci] 00:01.0 dead\n", formatDead(&buf, &table.items[0]));
 }
