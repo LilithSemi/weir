@@ -421,6 +421,7 @@ pub fn build(b: *std.Build) void {
         "src/net/core.zig",
         "src/net/esp_at_test.zig",
         "src/net/line.zig",
+        "src/pci/scan.zig",
         "src/smbios/structs.zig",
         "src/smbios/table.zig",
         "src/uefi/devpath.zig",
