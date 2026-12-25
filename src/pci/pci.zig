@@ -146,10 +146,23 @@ pub fn bdf(index: usize) u16 {
     return scan.bdf(table.items[index].at);
 }
 
-/// Stops DMA from every function before the OS takes the machine.
+/// Stops DMA before the OS takes the machine. Each bound virtio-pci device
+/// gets a reset (status 0), then every function gets bus master off. A GPU
+/// keeps its last frame on the screen. Dead functions get no access.
 pub fn exitBootServices() void {
     const host = soc.pci_host orelse return;
-    if (scanned) scan.exit(ecam.config(@intCast(host.ecam_base)), &table);
+    if (!scanned) return;
+    for (&bindings, 0..) |*binding, index| {
+        if (index >= table.len) break;
+        _ = checkDead(index);
+        if (isDead(index)) continue;
+        if (virtioType(index) == 16) continue;
+        if (binding.transport) |*transport| {
+            _ = transport.reset();
+            _ = checkDead(index);
+        }
+    }
+    scan.exit(ecam.config(@intCast(host.ecam_base)), &table);
 }
 
 /// Checks that the hart delegates access faults again after the image returns.

@@ -8,6 +8,7 @@ const trap = @import("arch/riscv/trap.zig");
 const mode = @import("arch/riscv/mode.zig");
 const hsm = @import("sbi/hsm.zig");
 const mem = @import("mem.zig");
+const pci = @import("pci/pci.zig");
 
 const BOOT_HART = 0;
 
@@ -70,6 +71,8 @@ export fn weirBoot(hartid: usize, dtb: usize) callconv(.c) noreturn {
         // nothing boots.
         main.boot(hartid, dtb);
         const h = main.handoff(hartid, dtb);
+        // The ELF payload gets the machine as after ExitBootServices.
+        pci.exitBootServices();
         mode.enterSupervisor(h.entry, h.a0, h.a1);
     } else {
         // Secondary harts park as STOPPED until an HSM hart_start wakes them.
