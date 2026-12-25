@@ -27,6 +27,9 @@ const Node = struct {
     prop: ?[]const u8,
     /// The first `reg` entry of the parent node.
     parent: ?Region = null,
+    /// The cells this node declares for its children.
+    own_addr_cells: u32 = 0,
+    own_size_cells: u32 = 0,
 
     fn region(node: Node) ?Region {
         if (node.addr_cells == 0 or node.addr_cells > 2 or node.size_cells > 2) return null;
@@ -118,6 +121,8 @@ fn find(dtb: []const u8, match: Match, want: []const u8) ?Node {
                 .size_cells = parent.size_cells,
                 .prop = node.prop,
                 .parent = parent_node.region(),
+                .own_addr_cells = node.addr_cells,
+                .own_size_cells = node.size_cells,
             };
         },
     };
@@ -142,6 +147,15 @@ pub fn count(dtb: []const u8, compatible: []const u8) usize {
     var total: usize = 0;
     while (find(dtb, .{ .compatible = .{ .id = compatible, .index = total } }, "") != null) total += 1;
     return total;
+}
+
+pub const Cells = struct { parent_addr: u32, addr: u32, size: u32 };
+
+/// The `#address-cells` of the bus above node number `index` of the nodes with
+/// this compatible, and the `#address-cells` and `#size-cells` of the node.
+pub fn nthCells(dtb: []const u8, compatible: []const u8, index: usize) ?Cells {
+    const node = find(dtb, .{ .compatible = .{ .id = compatible, .index = index } }, "") orelse return null;
+    return .{ .parent_addr = node.addr_cells, .addr = node.own_addr_cells, .size = node.own_size_cells };
 }
 
 /// The first `reg` entry of the node with this phandle.
@@ -455,4 +469,29 @@ test "the first node that is not disabled" {
     try testing.expectEqual(@as(?usize, null), firstEnabled(dtb, "harbor,other"));
     try testing.expectEqual(@as(?usize, 0), firstEnabled(dtb, "harbor,okname"));
     try testing.expectEqual(@as(?usize, null), firstEnabled(dtb, "harbor,none"));
+}
+
+test "the cells of a node and of the bus above it" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.beginNode("soc");
+    try b.propU32("#address-cells", 1);
+    try b.propU32("#size-cells", 1);
+    try b.beginNode("pcie@30000000");
+    try b.propString("compatible", "pci-host-ecam-generic");
+    try b.propCells("reg", &.{ 0x30000000, 0x100000 });
+    try b.propU32("#address-cells", 3);
+    try b.propU32("#size-cells", 2);
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    const id = "pci-host-ecam-generic";
+    try testing.expectEqual(Cells{ .parent_addr = 1, .addr = 3, .size = 2 }, nthCells(dtb, id, 0).?);
+    try testing.expectEqual(@as(u64, 0x100000), nth(dtb, id, 0).?.size);
+    try testing.expect(nthCells(dtb, id, 1) == null);
 }

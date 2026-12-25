@@ -9,6 +9,7 @@ const std = @import("std");
 const conduit = @import("conduit");
 const flash_dt = @import("flash_dt.zig");
 const dt_reg = @import("dt_reg.zig");
+const pci_dt = @import("pci/dt.zig");
 const has_dt = @import("build_options").has_dtb;
 
 // One matcher per SoC device class that Weir bakes in. conduit walks the
@@ -395,6 +396,12 @@ pub const EspAt = struct {
     /// The pin that connects the module to the UART, on a board that has one.
     select: ?Pin,
 };
+
+/// The PCI host bridge, or null when the tree has none.
+pub const pci_host: ?pci_dt.Host = if (has_dt) blk: {
+    @setEvalBranchQuota(16_000_000);
+    break :blk pci_dt.fromDtb(@embedFile("soc_dtb"));
+} else null;
 
 const esp_at_id = "espressif,esp-at";
 
@@ -1053,3 +1060,7 @@ pub const sram_present: bool = has_dt and blk: {
     @setEvalBranchQuota(4_000_000);
     break :blk dt_reg.first(@embedFile("soc_dtb"), "mmio-sram") != null;
 };
+
+test "the pci host reader tests run with the soc tests" {
+    _ = pci_dt;
+}
