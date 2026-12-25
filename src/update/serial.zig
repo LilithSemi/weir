@@ -101,8 +101,8 @@ const Request = struct { code: u8, seq: u8, payload: []const u8 };
 const Received = union(enum) { request: Request, bad_crc: u8, timeout };
 
 /// Runs the engine for `transport` over `Entry` devices. An entry has a `kind`
-/// enum with the tags virtio, sdhci and sd_spi, and a `dev` of type
-/// conduit.device.Block.
+/// enum with the tags virtio, sdhci, sd_spi, ram and virtio_pci, and a `dev` of
+/// type conduit.device.Block.
 pub fn Engine(comptime Transport: type, comptime Entry: type) type {
     return struct {
         const Self = @This();
@@ -431,6 +431,7 @@ fn emptyStatus(req: Request) Status {
 fn kindCode(kind: anytype) u8 {
     return switch (kind) {
         .virtio => 0,
+        .virtio_pci => 0,
         .sdhci => 1,
         .sd_spi => 2,
         .ram => 3,
@@ -555,7 +556,7 @@ const Disk = struct {
     }
 };
 
-const TestKind = enum { virtio, sdhci, sd_spi, ram };
+const TestKind = enum { virtio, sdhci, sd_spi, ram, virtio_pci };
 const TestEntry = struct { kind: TestKind, dev: conduit.device.Block };
 
 const Script = struct {

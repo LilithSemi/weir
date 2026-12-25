@@ -9,6 +9,21 @@ const std = @import("std");
 /// with no end node must not run into unrelated memory.
 pub const max_len = 4096;
 
+/// The Hardware/Vendor node of a disk. The GUID holds "Weir", the controller
+/// kind at byte 8 and the controller base at bytes 12 to 19.
+pub fn diskVendor(kind: u8, base: u64) [20]u8 {
+    var node = [20]u8{
+        0x01, 0x04, 0x14, 0x00, // Hardware, Vendor, length 20
+        0x57, 0x65, 0x69, 0x72, // "Weir"
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    };
+    node[8] = kind;
+    std.mem.writeInt(u64, node[12..20], base, .little);
+    return node;
+}
+
 const type_media = 0x04;
 const subtype_file_path = 0x04;
 const type_end = 0x7f;
@@ -184,4 +199,12 @@ test "the path of the Linux EFI stub finds the initrd node" {
     };
     const prefixes = [_][]const u8{ &disk_node, linux_initrd[0..20] };
     try testing.expectEqual(@as(?usize, 1), longestNodePrefix(&linux_initrd, &prefixes));
+}
+
+test "a pci disk path holds kind 4 and the bus, device and function" {
+    const node = diskVendor(4, (0 << 8) | (2 << 3) | 1);
+    try testing.expectEqualSlices(u8, &.{
+        0x01, 0x04, 0x14, 0x00, 0x57, 0x65, 0x69, 0x72, 0x04, 0x00,
+        0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    }, &node);
 }

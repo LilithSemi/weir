@@ -1,6 +1,7 @@
 //! The PCI bus of the boot. It scans bus 0 once and keeps the function table.
 
 const soc = @import("soc");
+const conduit = @import("conduit");
 const console = @import("../console/console.zig");
 const ecam = @import("ecam.zig");
 const scan = soc.pci_scan;
@@ -8,6 +9,8 @@ const mode = @import("../arch/riscv/mode.zig");
 const guard = @import("guard.zig");
 const pci_mmio = @import("mmio.zig");
 const pci_options = @import("pci_options");
+
+const virtio_transport = conduit.driver.virtio_transport;
 
 // A hole in the QEMU virt map, between the flash and the ECAM.
 const selftest_address: usize = 0x2fff_0000;
@@ -20,6 +23,16 @@ var selftest_function: pci_mmio.Function = .{};
 
 var table: scan.Table = .{};
 var scanned = false;
+
+/// A function that a driver binds. Its regions point into `regs`, so the
+/// binding stays at a stable address.
+const Binding = struct {
+    at: scan.Address = .{ .dev = 0, .func = 0 },
+    regs: pci_mmio.Function = .{},
+    transport: ?virtio_transport.Pci = null,
+};
+
+var bindings: [scan.max_functions]Binding = @splat(.{});
 
 pub fn init() void {
     const host = soc.pci_host orelse return;
@@ -90,6 +103,47 @@ pub fn enableBusMaster(index: usize) bool {
     }
     markDead(index);
     return false;
+}
+
+/// The virtio device type of function `index`, or null when it is not a
+/// virtio function with its BARs assigned.
+pub fn virtioType(index: usize) ?u16 {
+    const f = &table.items[index];
+    if (f.state != .assigned) return null;
+    return virtio_transport.virtioType(f.vendor, f.device);
+}
+
+/// Reads the virtio capabilities of function `index` and gives its transport,
+/// with guarded access to its regions. Exit resets it, except a GPU.
+pub fn openVirtio(index: usize) ?virtio_transport.Pci {
+    const f = &table.items[index];
+    const binding = &bindings[index];
+    binding.* = .{ .at = f.at };
+    var bars: [6]u64 = @splat(0);
+    for (f.bars, &bars) |bar, *cpu| {
+        if (bar) |b| {
+            if (b.placed) cpu.* = b.cpu;
+        }
+    }
+    const transport = virtio_transport.Pci.init(.{ .ctx = binding, .read = configRead }, bars, binding.regs.factory()) orelse return null;
+    binding.transport = transport;
+    return transport;
+}
+
+fn configRead(ctx: ?*anyopaque, offset: u12) u32 {
+    const binding: *Binding = @ptrCast(@alignCast(ctx.?));
+    return ecam.guardedRead(ecam_base, binding.at, offset);
+}
+
+/// True when function `index` is dead. A fault in its guarded regions marks it dead here.
+pub fn checkDead(index: usize) bool {
+    if (bindings[index].regs.dead) markDead(index);
+    return isDead(index);
+}
+
+/// The device path base of function `index`.
+pub fn bdf(index: usize) u16 {
+    return scan.bdf(table.items[index].at);
 }
 
 /// Stops DMA from every function before the OS takes the machine.

@@ -6,6 +6,8 @@ const std = @import("std");
 const conduit = @import("conduit");
 const guard = @import("guard.zig");
 
+const virtio_transport = conduit.driver.virtio_transport;
+
 /// A virtio-pci function has four regions: common, notify, ISR and device.
 pub const max_regions = 4;
 
@@ -24,7 +26,17 @@ pub const Function = struct {
         r.* = .{ .base = @intCast(cpu_addr), .owner = self };
         return .{ .ctx = r, .base = cpu_addr, .read_fn = read, .write_fn = write };
     }
+
+    /// The factory that gives conduit's virtio-pci transport guarded regions.
+    pub fn factory(self: *Function) virtio_transport.MmioFactory {
+        return .{ .ctx = self, .make = makeRegion };
+    }
 };
+
+fn makeRegion(ctx: ?*anyopaque, cpu_addr: u64) conduit.Mmio {
+    const self: *Function = @ptrCast(@alignCast(ctx.?));
+    return self.region(cpu_addr);
+}
 
 const Region = struct { base: usize, owner: *Function };
 

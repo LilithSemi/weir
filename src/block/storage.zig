@@ -1,7 +1,7 @@
 //! Boot storage. Weir builds an ordered list of every block device the platform
-//! has: virtio-blk (QEMU), then a Harbor SD/MMC host (River), then an SD card on
-//! each SPI master the device tree declares. The boot manager walks the list and
-//! boots the first device that holds a bootable ESP.
+//! has: virtio-blk on MMIO and PCI (QEMU), then a Harbor SD/MMC host (River),
+//! then an SD card on each SPI master the device tree declares. The boot manager
+//! walks the list and boots the first device that holds a bootable ESP.
 
 const std = @import("std");
 const soc = @import("soc");
@@ -11,7 +11,8 @@ const sdhci = @import("../drivers/sdhci.zig");
 const sd_spi = @import("../drivers/sd_spi.zig");
 const platform = @import("../platform.zig");
 
-pub const Kind = enum { virtio, sdhci, sd_spi, ram };
+/// The value is in the disk device path of Boot#### options, so a value never changes.
+pub const Kind = enum(u8) { virtio = 0, sdhci = 1, sd_spi = 2, ram = 3, virtio_pci = 4 };
 
 /// Human-facing identity for a device, the usual metadata a disk carries. SD and
 /// MMC cards fill it from their CID register. A transport with no such register,
@@ -97,9 +98,10 @@ fn infoFromCid(cid: sd_spi.Cid) Info {
 // lets the probe loop index a runtime value even when no SPI master exists.
 var spi_cards_arr: [soc.spi_count]sd_spi.SdSpi = undefined;
 const spi_cards: []sd_spi.SdSpi = &spi_cards_arr;
-/// The most devices that the list holds: the virtio transports, one for each
-/// native SD/MMC host, one card for each SPI master, and a disk image in RAM.
-pub const max_devices = soc.virtio_count + soc.sdhci_count + soc.spi_count + 1;
+/// The most devices that the list holds: the virtio disks (MMIO slots and PCI
+/// functions), one for each native SD/MMC host, one card for each SPI master,
+/// and a disk image in RAM.
+pub const max_devices = virtio.max_disks + soc.sdhci_count + soc.spi_count + 1;
 
 var entries: [max_devices]Device = undefined;
 // A disk image in RAM, which a new discovery must keep.
@@ -129,7 +131,10 @@ pub fn init() bool {
     if (ram_first) if (ram) |disk| append(.ram, disk.dev, disk.base, .{});
 
     // virtio-blk has no CID-style identity register, so it reports no metadata.
-    if (virtio.init()) append(.virtio, virtio.device(), virtio.mmioBase(), .{});
+    for (virtio.init()) |*disk| {
+        const kind: Kind = if (disk.pci_index == null) .virtio else .virtio_pci;
+        append(kind, virtio.device(disk), disk.base, .{});
+    }
 
     // Every native SD/MMC host the tree declares, probed in order. A `for` over
     // the slice is safe even when there are none. The host reads the card CID at

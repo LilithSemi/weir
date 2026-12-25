@@ -1,0 +1,7 @@
+# Weir boots from a virtio-blk-pci disk when there is no virtio-mmio disk.
+timeout 60
+expect [pci] 00:01.0 1af4:1042 class 010000
+expect [weir] sd: device 0 virtio_pci: 8192 blocks (4 MiB), 512 B/blk
+expect [boot] booting \EFI\BOOT\BOOTRISCV64.EFI from device 0, read
+expect argtest: load options
+expect [boot] the image returned status 0

@@ -4,6 +4,7 @@
 
 const conduit = @import("conduit");
 const platform = @import("../../platform.zig");
+const soc = @import("soc");
 
 fn dev() conduit.driver.clint.Clint {
     return conduit.driver.clint.bind(conduit.Mmio.direct(platform.clintBase()));
@@ -18,6 +19,11 @@ pub var sstc: bool = false;
 /// Current value of the global timer.
 pub fn time() u64 {
     return dev().time();
+}
+
+/// The timer in microseconds.
+pub fn nowUs() u64 {
+    return @truncate(@as(u128, time()) * 1_000_000 / soc.timebase_hz);
 }
 
 /// Program the machine timer compare for `hart`. A machine timer interrupt

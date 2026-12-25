@@ -661,7 +661,7 @@ pub fn build(b: *std.Build) void {
     // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
     // Weir finds a virtio disk only through a device tree, such as the one
     // that `qemu-system-riscv64 -machine virt,dumpdtb=` writes.
-    const disk_tools = for ([_][]const u8{ "mformat", "mcopy", "sfdisk", "truncate" }) |tool| {
+    const disk_tools = for ([_][]const u8{ "mformat", "mcopy", "mmd", "sfdisk", "truncate" }) |tool| {
         if (b.findProgram(.{ .names = &.{tool} }) == null) break false;
     } else true;
     const fat_disk = b.addSystemCommand(&.{ "sh", "-c", "mformat -C -f 1440 -v WEIRDISK -i \"$0\" :: && mcopy -i \"$0\" \"$1\" ::/HELLO.TXT" });
@@ -677,6 +677,16 @@ pub fn build(b: *std.Build) void {
     const gpt_img = gpt_disk.addOutputFileArg("gpt.img");
     gpt_disk.addFileArg(b.path("test/qemu/hello.txt"));
     gpt_disk.addFileArg(argtest_efi);
+    // pcidisk.script: a GPT disk whose ESP boots argtest from the removable path.
+    const pci_esp_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v PCIESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/BOOTRISCV64.EFI",
+    });
+    const pci_esp_img = pci_esp_disk.addOutputFileArg("pci_esp.img");
+    pci_esp_disk.addFileArg(argtest_efi);
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
@@ -739,7 +749,10 @@ pub fn build(b: *std.Build) void {
             if (disk != null and !(disk_tools and dtb_path != null)) {
                 continue;
             }
-            if ((std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) and !(disk_tools and dtb_path != null)) {
+            const pci_disk_script = for ([_][]const u8{ "pci.script", "pci_guard.script", "pcidisk.script", "pcimixed.script" }) |s| {
+                if (std.mem.eql(u8, name, s)) break true;
+            } else false;
+            if (pci_disk_script and !(disk_tools and dtb_path != null)) {
                 continue;
             }
             // reset.script needs the poweroff device of the QEMU virt tree, and
@@ -749,7 +762,7 @@ pub fn build(b: *std.Build) void {
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "pci_guard.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "pci_guard.script", "pcimixed.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
@@ -770,6 +783,19 @@ pub fn build(b: *std.Build) void {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-pci,drive=pcidisk,disable-legacy=on", "-device", "virtio-gpu-pci" });
+            }
+            if (std.mem.eql(u8, name, "pcidisk.script")) {
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", pci_esp_img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-pci,drive=pcidisk,disable-legacy=on" });
+            }
+            if (std.mem.eql(u8, name, "pcimixed.script")) {
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=disk,readonly=on,file=", fat_img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
+                run_script.addArg("-drive");
+                run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", gpt_img);
+                run_script.addArgs(&.{ "-device", "virtio-blk-pci,drive=pcidisk,disable-legacy=off" });
             }
             if (uses_vars) {
                 run_script.addArg("-drive");

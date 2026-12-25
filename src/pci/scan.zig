@@ -23,6 +23,11 @@ pub const Windows = struct { mem: ?Window = null, pref: ?Window = null };
 
 pub const Address = struct { dev: u5, func: u3 };
 
+/// `(bus << 8) | (dev << 3) | func`. Weir scans bus 0 only.
+pub fn bdf(at: Address) u16 {
+    return @as(u16, at.dev) << 3 | at.func;
+}
+
 pub const Config = struct {
     ctx: *anyopaque,
     readFn: *const fn (*anyopaque, Address, u12) u32,
@@ -499,4 +504,9 @@ test "the dead line" {
     _ = run(fake.config(), qemu_windows, null, &table);
     var buf: [80]u8 = undefined;
     try testing.expectEqualStrings("[pci] 00:01.0 dead\n", formatDead(&buf, &table.items[0]));
+}
+
+test "the bus, device and function of a function" {
+    try testing.expectEqual(@as(u16, 0x11), bdf(.{ .dev = 2, .func = 1 }));
+    try testing.expectEqual(@as(u16, 0xff), bdf(.{ .dev = 31, .func = 7 }));
 }

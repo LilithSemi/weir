@@ -7,6 +7,7 @@ const std = @import("std");
 const uefi = std.os.uefi;
 const block = @import("../block/block.zig");
 const blk = @import("../virtio/blk.zig");
+const devpath = @import("devpath.zig");
 const handledb = @import("handledb.zig");
 
 const Status = uefi.Status;
@@ -40,30 +41,21 @@ const DEVICE_PATH_GUID = uefi.Guid{
 /// simplefs.zig, which prepends it to the Hard Drive node. setBootMedia bakes the
 /// real boot device's identity into the vendor GUID, so each physical disk has a
 /// distinct path rather than one shared placeholder.
-pub var disk_base = [20]u8{
-    0x01, 0x04, 0x14, 0x00, // Hardware, Vendor, length 20
-    // Vendor GUID: "Weir" + [8]=controller kind + [12..20]=controller MMIO base.
-    0x57, 0x65, 0x69, 0x72, // "Weir"
-    0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00,
-};
+pub var disk_base = devpath.diskVendor(0, 0);
 
-/// Bake the boot media's identity into the disk device path: `kind` tags the
-/// controller class (virtio/sdhci/sd_spi) and `base` its MMIO address. Call
-/// before publishing the disk or ESP handle so the path names the real disk.
-/// Keeps a Hardware/Vendor node, so a bootloader's direct-boot detection (which
-/// looks for a Media vendor or firmware-volume node) still treats it as a disk.
+/// Bake the boot media's identity into the disk device path. `kind` tags the
+/// controller class (a `storage.Kind` value) and `base` its MMIO base, or the
+/// bus, device and function of a PCI disk. Call before publishing the disk or
+/// ESP handle so the path names the real disk. Keeps a Hardware/Vendor node, so
+/// a bootloader's direct-boot detection (which looks for a Media vendor or
+/// firmware-volume node) still treats it as a disk.
 pub fn setBootMedia(kind: u8, base: u64) void {
     disk_base = diskPath(kind, base);
 }
 
 /// The vendor node of the disk at `base` that `kind` drives.
 pub fn diskPath(kind: u8, base: u64) [20]u8 {
-    var path = disk_base;
-    path[8] = kind;
-    std.mem.writeInt(u64, path[12..20], base, .little);
-    return path;
+    return devpath.diskVendor(kind, base);
 }
 
 fn resetDev(self: *BlockIo, extended: bool) callconv(.c) usize {
@@ -107,11 +99,12 @@ fn flushBlocks(self: *BlockIo) callconv(.c) usize {
     return ok;
 }
 
-/// Bring up the block device and install Block I/O on a fresh handle. Returns
-/// the handle, or null if there is no disk.
+/// Bring up the virtio disks and install Block I/O for the first one on a fresh
+/// handle. Returns the handle, or null if there is no disk.
 pub fn install() ?*handledb.Handle {
-    if (!blk.init()) return null;
-    dev = blk.device();
+    const disks = blk.init();
+    if (disks.len == 0) return null;
+    dev = blk.device(&disks[0]);
 
     media = .{
         .media_id = 0,
