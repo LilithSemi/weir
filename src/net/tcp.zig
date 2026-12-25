@@ -5,7 +5,7 @@
 
 const std = @import("std");
 const ipv4 = @import("ipv4.zig");
-const copy = @import("copy.zig").copy;
+const copy = @import("copy.zig");
 
 const Ip4 = ipv4.Ip4;
 const assert = std.debug.assert;
@@ -82,10 +82,28 @@ pub fn Ring(comptime size: usize) type {
             const n = @min(data.len, self.free());
             const tail = (self.head + self.len) % size;
             const first = @min(n, size - tail);
-            copy(self.bytes[tail..][0..first], data[0..first]);
-            copy(self.bytes[0 .. n - first], data[first..n]);
+            copy.copy(self.bytes[tail..][0..first], data[0..first]);
+            copy.copy(self.bytes[0 .. n - first], data[first..n]);
             self.len += n;
             return n;
+        }
+
+        /// Copies `data` past the end of the ring, but the ring length stays
+        /// until `commit`. Gives the sum of `data` as `copy.copySum` does.
+        pub fn stage(self: *Self, data: []const u8) u16 {
+            assert(data.len <= self.free());
+            const tail = (self.head + self.len) % size;
+            const first = @min(data.len, size - tail);
+            const a = copy.copySum(self.bytes[tail..][0..first], data[0..first]);
+            const b = copy.copySum(self.bytes[0 .. data.len - first], data[first..]);
+            var sum: u32 = @as(u32, a) + if (first % 2 == 1) @byteSwap(b) else b;
+            sum = (sum & 0xffff) + (sum >> 16);
+            return @intCast((sum & 0xffff) + (sum >> 16));
+        }
+
+        pub fn commit(self: *Self, n: usize) void {
+            assert(n <= self.free());
+            self.len += n;
         }
 
         pub fn drop(self: *Self, n: usize) void {
@@ -139,11 +157,20 @@ fn pseudoHeader(src: Ip4, dst: Ip4, len: u16) [12]u8 {
 
 /// Null when the segment is short or its checksum is bad.
 pub fn parse(src: Ip4, dst: Ip4, bytes: []const u8) ?Segment {
+    const offset = dataOffset(bytes) orelse return null;
+    const pseudo = pseudoHeader(src, dst, @intCast(bytes.len));
+    if (ipv4.checksum(&.{ &pseudo, bytes }, 0) != 0) return null;
+    return fields(bytes, offset);
+}
+
+fn dataOffset(bytes: []const u8) ?usize {
     if (bytes.len < header_len or bytes.len > std.math.maxInt(u16)) return null;
     const offset = @as(usize, bytes[12] >> 4) * 4;
     if (offset < header_len or offset > bytes.len) return null;
-    const pseudo = pseudoHeader(src, dst, @intCast(bytes.len));
-    if (ipv4.checksum(&.{ &pseudo, bytes }, 0) != 0) return null;
+    return offset;
+}
+
+fn fields(bytes: []const u8, offset: usize) Segment {
     return .{
         .sport = std.mem.readInt(u16, bytes[0..2], .big),
         .dport = std.mem.readInt(u16, bytes[2..4], .big),
@@ -262,6 +289,8 @@ pub const Conn = struct {
     /// The most window to advertise. A link that holds few frames sets it
     /// lower, so a burst from the peer does not overflow its receive ring.
     window_cap: u16,
+    /// The data of the segment in `input` that is in the ring past its length.
+    staged: usize,
     arp_retry_at: u64,
     /// Set by the user of the connection when the peer proved who it is. A
     /// peer that did not gets no probe. A SYN from a new peer takes its place
@@ -294,6 +323,7 @@ pub const Conn = struct {
         self.locked_until = 0;
         self.now = 0;
         self.window_cap = max_window;
+        self.staged = 0;
         self.clearConnection();
     }
 
@@ -398,8 +428,29 @@ pub const Conn = struct {
         return @intCast(@min(self.rx.free(), self.window_cap));
     }
 
+    /// The data of a segment that comes in order goes into the ring as the
+    /// checksum is computed, so the data is read one time. `inputData`
+    /// commits it. Other segments get the full check of `parse`.
+    fn parseStaged(self: *Conn, src: Ip4, dst: Ip4, bytes: []const u8) ?Segment {
+        const offset = dataOffset(bytes) orelse return null;
+        const data = bytes[offset..];
+        const in_order = self.state == .established and data.len > 0 and data.len <= self.rx.free() and
+            std.mem.readInt(u32, bytes[4..8], .big) == self.rcv_nxt and
+            std.mem.eql(u8, &src, &self.peer) and
+            std.mem.readInt(u16, bytes[0..2], .big) == self.peer_port and
+            std.mem.readInt(u16, bytes[2..4], .big) == self.port;
+        if (!in_order) return parse(src, dst, bytes);
+        const sum = self.rx.stage(data);
+        const pseudo = pseudoHeader(src, dst, @intCast(bytes.len));
+        // The pseudo header and the TCP header have an even length, so the data sum adds as it is.
+        if (ipv4.checksum(&.{ &pseudo, bytes[0..offset] }, sum) != 0) return null;
+        self.staged = data.len;
+        return fields(bytes, offset);
+    }
+
     pub fn input(self: *Conn, stack: anytype, src: Ip4, bytes: []const u8) void {
-        const seg = parse(src, stack.sourceIp(), bytes) orelse {
+        self.staged = 0;
+        const seg = self.parseStaged(src, stack.sourceIp(), bytes) orelse {
             stack.drops.tcp +%= 1;
             return;
         };
@@ -554,7 +605,10 @@ pub const Conn = struct {
         } else if (seg.seq != self.rcv_nxt) {
             return self.dupAck(stack);
         }
-        const n = self.rx.write(data);
+        const n = if (self.staged == data.len and data.ptr == seg.data.ptr) blk: {
+            self.rx.commit(data.len);
+            break :blk data.len;
+        } else self.rx.write(data);
         self.rcv_nxt +%= @intCast(n);
         if (n < data.len) {
             self.ack_now = true;
@@ -869,6 +923,26 @@ test "the advertised window stays at the cap while the ring has more room" {
     try testing.expectEqual(peer.snd, peer.acked);
     try testing.expectEqual(@as(u16, cap), peer.our_window);
     try testing.expectEqual(@as(usize, cap), peer.conn().rx.len);
+}
+
+test "an in-order segment with a bad checksum does not reach the ring" {
+    var peer: Peer = .{};
+    peer.init();
+    try peer.connect(mss);
+    var data: [mss]u8 = undefined;
+    for (&data, 0..) |*byte, i| byte.* = pattern(i);
+    peer.segment(our_port, flag.ack, peer.snd, &data, null);
+    const q = &peer.link.in;
+    const slot = (q.head + q.count - 1) % FakeLink.capacity;
+    q.bufs[slot][q.lens[slot] - 1] ^= 0x40;
+    peer.stack.poll();
+    try testing.expectEqual(@as(usize, 0), peer.conn().rx.len);
+    try testing.expectEqual(@as(u32, 1), peer.stack.drops.tcp);
+
+    peer.send(flag.ack, &data);
+    peer.stack.poll();
+    try testing.expectEqual(@as(usize, mss), peer.conn().rx.len);
+    for (0..mss) |i| try testing.expectEqual(pattern(i), peer.conn().rxByte().?);
 }
 
 test "a lost segment repeats the ACK and the data comes out in order when it comes again" {
