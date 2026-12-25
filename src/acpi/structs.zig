@@ -64,6 +64,16 @@ pub const SpcrBody = extern struct {
     reserved1: u32 align(1) = 0,
 };
 
+/// MCFG body with one ECAM region.
+pub const McfgBody = extern struct {
+    reserved: [8]u8 = @splat(0),
+    base: u64 align(1),
+    segment: u16 align(1),
+    start_bus: u8,
+    end_bus: u8,
+    reserved2: u32 align(1) = 0,
+};
+
 pub const RhctBody = extern struct {
     flags: u32 align(1) = 0,
     timebase_hz: u64 align(1),
@@ -153,6 +163,7 @@ comptime {
     checkLayout(Gas, 12);
     checkLayout(SpcrBody, 44);
     checkLayout(BgrtBody, 20);
+    checkLayout(McfgBody, 24);
     checkLayout(RhctBody, 20);
     checkLayout(RhctNodeHeader, 6);
     checkLayout(RhctIsaNode, 8);
@@ -160,4 +171,9 @@ comptime {
     checkLayout(RhctHartInfo, 20);
     checkLayout(MadtRintc, 36);
     checkLayout(MadtPlic, 36);
+}
+
+test "the MCFG body is 24 bytes with the ECAM base at offset 8" {
+    try std.testing.expectEqual(24, @sizeOf(McfgBody));
+    try std.testing.expectEqual(8, @offsetOf(McfgBody, "base"));
 }

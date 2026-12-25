@@ -1,4 +1,4 @@
-//! Bodies of the small fixed ACPI tables Weir writes: SPCR, RHCT and BGRT.
+//! Bodies of the small fixed ACPI tables Weir writes: SPCR, RHCT, BGRT and MCFG.
 //!
 //! A body is the part after the 36-byte SDT header. This file has no platform
 //! imports, so its tests run on the host.
@@ -24,6 +24,11 @@ pub fn spcr(uart_base: u64, io_width: u8) structs.SpcrBody {
 /// left corner at `x`, `y`.
 pub fn bgrt(image_address: u64, x: u32, y: u32) structs.BgrtBody {
     return .{ .status = 1, .image_address = image_address, .offset_x = x, .offset_y = y };
+}
+
+/// MCFG body: the ECAM region at `ecam_base` for segment 0, buses 0 to `end_bus`.
+pub fn mcfg(ecam_base: u64, end_bus: u8) structs.McfgBody {
+    return .{ .base = ecam_base, .segment = 0, .start_bus = 0, .end_bus = end_bus };
 }
 
 fn store(buf: []u8, off: usize, value: anytype) void {
@@ -119,6 +124,19 @@ test "the BGRT body names a BMP that is on the screen" {
         0x00, 0x10, 0x40, 0x80, 0, 0, 0, 0, // image address
         160, 0, 0, 0, // offset x
         140, 0, 0, 0, // offset y
+    };
+    try std.testing.expectEqualSlices(u8, &expected, std.mem.asBytes(&body));
+}
+
+test "the MCFG body names one ECAM region for segment 0 from bus 0" {
+    const body = mcfg(0x3000_0000, 0);
+    const expected = [_]u8{
+        0, 0, 0, 0, 0, 0, 0, 0, // reserved
+        0x00, 0x00, 0x00, 0x30, 0, 0, 0, 0, // ECAM base
+        0, 0, // segment
+        0, // start bus
+        0, // end bus
+        0, 0, 0, 0, // reserved
     };
     try std.testing.expectEqualSlices(u8, &expected, std.mem.asBytes(&body));
 }

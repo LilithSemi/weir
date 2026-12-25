@@ -19,12 +19,18 @@ into memory and links them. These match the emulated machine exactly.
 lays a minimum set into a static buffer and stamps every checksum:
 
 - RSDP, which points at the XSDT.
-- XSDT, which lists the FADT, the MADT, the RHCT, the SPCR and the BGRT.
+- XSDT, which lists the FADT, the MADT, the RHCT, the SPCR, the MCFG, the
+  SSDT and the BGRT.
 - FADT, hardware-reduced, whose `X_DSDT` points at the DSDT. It claims ACPI 6.6,
   the first revision that defines the RISC-V MADT structures below.
 - MADT, one RINTC per hart plus the PLIC structure.
 - RHCT, the hart timebase, ISA string and MMU type.
 - SPCR, the 16550 console.
+- MCFG and SSDT, only when the device tree has a `pci-host-ecam-generic` node.
+  The MCFG gives the ECAM region of segment 0. The SSDT has the `PCI0` host
+  bridge with its bus range and memory windows. When the bridge has a
+  `harbor,msi` `msi-parent`, the SSDT also has the `MSI0` device, and the
+  `PCI0` `_DSD` names it as `msi-parent`.
 - BGRT, the boot splash and its place on the first display that shows it.
   Only when a splash is on a screen. The BMP is copied into the ACPI pool. The
   pool of a board with less than 128 MiB of RAM is too small for it, and then

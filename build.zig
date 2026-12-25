@@ -411,6 +411,7 @@ pub fn build(b: *std.Build) void {
         "apps/shell/parse.zig",
         "apps/shell/path.zig",
         "apps/shell/text.zig",
+        "src/acpi/aml.zig",
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
         "src/apps/format.zig",

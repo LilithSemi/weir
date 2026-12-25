@@ -229,8 +229,12 @@ fn build(dsdt: ?[]const u8) !void {
     const rhct_phys = try b.addTable("RHCT", rhct, 1);
     const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
     const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
-    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, spcr_phys, 0 };
+    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, spcr_phys, 0, 0, 0 };
     var count: usize = 4;
+    if (try pciHost(&b)) |pci_phys| {
+        entries[count..][0..2].* = pci_phys;
+        count += 2;
+    }
     if (bootGraphics(&b)) |bgrt_phys| {
         entries[count] = bgrt_phys;
         count += 1;
@@ -268,6 +272,47 @@ fn build(dsdt: ?[]const u8) !void {
     }
 
     reportChecksums(rsdp_phys, xsdt_phys, fadt_phys);
+}
+
+var pci_ssdt_body: [512]u8 = undefined;
+
+// The MCFG and an SSDT with the host bridge, when the device tree has one.
+// Returns the addresses of both tables.
+fn pciHost(b: *almanac.Builder) !?[2]u64 {
+    const host = soc.pci_host orelse return null;
+    // Each bus takes 1 MiB of ECAM space.
+    comptime if ((@as(u64, host.bus_end) + 1) << 20 > host.ecam_size) {
+        @compileError("the bus range of the pci host is larger than its ECAM region");
+    };
+    comptime for (.{ host.windows.mem, host.windows.pref }) |window| {
+        if (window) |w| if (@as(u128, w.bus) + w.size > 1 << 64) {
+            @compileError("a window of the pci host passes the end of the 64 bit bus address space");
+        };
+    };
+    const compat = [_][]const u8{"harbor,msi"};
+    const msi: ?aml.Device = if (host.msi) |m| .{
+        .name = "MSI0".*,
+        .uid = 0,
+        .mem = &.{.{ .base = @intCast(m.base), .size = @intCast(m.size) }},
+        .irqs = m.irqs[0..m.irq_count],
+        .props = &.{.{ .key = "compatible", .value = .{ .strs = &compat } }},
+    } else null;
+    const ssdt = aml.buildPciScope(&pci_ssdt_body, .{
+        .bus_end = host.bus_end,
+        .mem = amlWindow(host.windows.mem),
+        .pref = amlWindow(host.windows.pref),
+        .msi = msi,
+    });
+    const mcfg = tables.mcfg(host.ecam_base, host.bus_end);
+    const mcfg_phys = try b.addTable("MCFG", std.mem.asBytes(&mcfg), 1);
+    const ssdt_phys = try b.addTable("SSDT", ssdt, 2);
+    console.out.print("[acpi] MCFG @ {x}, SSDT @ {x} (pci host)\n", .{ mcfg_phys, ssdt_phys }) catch {};
+    return .{ mcfg_phys, ssdt_phys };
+}
+
+fn amlWindow(window: ?soc.pci_scan.Window) ?aml.Window {
+    const w = window orelse return null;
+    return .{ .min = w.bus, .len = w.size, .tra = w.cpu -% w.bus };
 }
 
 // The BGRT names the splash, so the OS can keep it on the screen while it
