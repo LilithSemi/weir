@@ -539,7 +539,9 @@ fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
         .{ loaded.entry, loaded.base, loaded.size, table },
     ) catch {};
     uefi.setFirstImage(loaded.entry);
+    privilege.keep_access_faults = pci.active();
     const status = privilege.runSupervisor(@intFromPtr(&uefi.runFirst), @intFromPtr(uefi.imageHandle()), table);
+    pci.returnSelftest();
     console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
     uefi.reset();
     boot_vars.clearBootCurrent();

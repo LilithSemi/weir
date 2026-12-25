@@ -2,7 +2,9 @@
 //!
 //! `trapVector` saves the integer register file, calls `trapHandler`, then
 //! restores and `mret`s. Today it services ecalls, routed to SBI, and reports
-//! anything unexpected.
+//! anything unexpected. A load or store access fault at a guarded MMIO access
+//! goes to the fail path of that access. Other access faults from S-mode or
+//! U-mode go to the supervisor.
 
 const csr = @import("csr.zig");
 const cpu = @import("cpu.zig");
@@ -10,6 +12,7 @@ const clint = @import("clint.zig");
 const sbi = @import("../../sbi/sbi.zig");
 const ipi = @import("../../sbi/ipi.zig");
 const console = @import("../../console/console.zig");
+const guard = @import("../../pci/guard.zig");
 
 /// Saved integer registers, indexed by register number (x0 slot unused).
 pub const TrapFrame = extern struct {
@@ -19,7 +22,9 @@ pub const TrapFrame = extern struct {
 // mcause exception codes.
 const CAUSE_ILLEGAL_INSTRUCTION = 2;
 const CAUSE_MISALIGNED_LOAD = 4;
+const CAUSE_LOAD_ACCESS = 5;
 const CAUSE_MISALIGNED_STORE = 6;
+const CAUSE_STORE_ACCESS = 7;
 const CAUSE_ECALL_U = 8;
 const CAUSE_ECALL_S = 9;
 const CAUSE_ECALL_M = 11;
@@ -171,6 +176,22 @@ export fn trapHandler(frame: *TrapFrame) callconv(.c) void {
         if (emulateMisaligned(frame, code == CAUSE_MISALIGNED_STORE)) return;
         redirectToSupervisor();
         return;
+    }
+
+    // An access fault at a guarded access goes to its fail path. A fault in
+    // S-mode or U-mode code outside the stubs goes to the supervisor.
+    if (code == CAUSE_LOAD_ACCESS or code == CAUSE_STORE_ACCESS) {
+        const mpp = csr.read("mstatus") & (0x3 << 11);
+        if (mpp != 0) {
+            if (guard.fixup(csr.read("mepc"))) |fail| {
+                csr.write("mepc", fail);
+                return;
+            }
+        }
+        if (mpp != 0x3 << 11) {
+            redirectToSupervisor();
+            return;
+        }
     }
 
     reportFatal(mcause);

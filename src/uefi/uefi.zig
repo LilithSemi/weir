@@ -808,6 +808,7 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     // A second call does the same work again, so a retry is safe.
     display.stop();
     pci.exitBootServices();
+    _ = weir_exit_boot_services();
     rt.seal();
     // From here the first image cannot go back to the boot manager.
     mode.endImageReturn();
@@ -854,6 +855,25 @@ comptime {
 
 extern fn weir_image_returned(status: usize) callconv(.c) usize;
 
+// The SBI call that gives load and store access faults back to S-mode.
+comptime {
+    if (builtin.cpu.arch == .riscv64) asm (std.fmt.comptimePrint(
+            \\.pushsection .text.weir_exit_boot_services, "ax", @progbits
+            \\.balign 4
+            \\.globl weir_exit_boot_services
+            \\.type weir_exit_boot_services, @function
+            \\weir_exit_boot_services:
+            \\  li a6, {d}
+            \\  li a7, {d}
+            \\  ecall
+            \\  ret
+            \\.size weir_exit_boot_services, . - weir_exit_boot_services
+            \\.popsection
+        , .{ rt_abi.fid_exit_boot_services, rt_abi.eid }));
+}
+
+extern fn weir_exit_boot_services() callconv(.c) usize;
+
 // The call that runFirst made into the first image.
 var first_ctx: image_ctx.Context = undefined; // zippy:ignore unsafe_undefined
 var first_entry: usize = 0;
@@ -869,6 +889,7 @@ pub fn setFirstImage(entry: usize) void {
 /// After ExitBootServices M-mode refuses the call, and Weir asks for a shutdown.
 pub fn runFirst(image: uefi.Handle, table: *anyopaque) callconv(.c) noreturn {
     first_running = true;
+    pci.guardSelftest("s-mode");
     const status = image_ctx.call(&first_ctx, first_entry, image, table);
     first_running = false;
     _ = weir_image_returned(status);

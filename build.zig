@@ -55,13 +55,15 @@ const AppBuild = struct {
     }
 };
 
-/// Builds the firmware of `mod` with `apps` as its apps volume.
+/// Builds the firmware of `mod` with `apps` as its apps volume. With
+/// `guard_selftest`, the firmware also tests guarded MMIO at boot.
 fn testFirmware(
     b: *std.Build,
     mod: *std.Build.Module,
     ld: std.Build.LazyPath,
     name: []const u8,
     apps: std.Build.LazyPath,
+    guard_selftest: bool,
 ) *std.Build.Step.ObjCopy {
     const test_mod = b.createModule(.{
         .root_source_file = mod.root_source_file,
@@ -71,9 +73,16 @@ fn testFirmware(
     });
     var imports = mod.import_table.iterator();
     while (imports.next()) |entry| {
-        if (!std.mem.eql(u8, entry.key_ptr.*, "weir_apps")) test_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
+        const replaced = std.mem.eql(u8, entry.key_ptr.*, "weir_apps") or
+            (guard_selftest and std.mem.eql(u8, entry.key_ptr.*, "pci_options"));
+        if (!replaced) test_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
     }
     test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
+    if (guard_selftest) {
+        const pci_options = b.addOptions();
+        pci_options.addOption(bool, "guard_selftest", true);
+        test_mod.addOptions("pci_options", pci_options);
+    }
     const exe = b.addExecutable(.{ .name = name, .root_module = test_mod });
     exe.entry = .{ .symbol_name = "_start" };
     exe.setLinkerScript(ld);
@@ -293,6 +302,9 @@ pub fn build(b: *std.Build) void {
         .code_model = .medium,
     });
     mod.addOptions("build_options", options);
+    const pci_options = b.addOptions();
+    pci_options.addOption(bool, "guard_selftest", false);
+    mod.addOptions("pci_options", pci_options);
 
     const conduit_dep = b.dependency("conduit", .{
         .target = target,
@@ -612,7 +624,7 @@ pub fn build(b: *std.Build) void {
     return_pack.addFileArg(app_build.efi(b, "return_shell", b.path("test/qemu/return_shell.zig")));
     return_pack.addArg("EFI\\apps\\argtest.efi");
     return_pack.addFileArg(argtest_efi);
-    const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps);
+    const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps, false);
 
     // apps.script, services.script and zurl.script: the Weir Shell, argtest and
     // a startup.nsh.
@@ -631,7 +643,7 @@ pub fn build(b: *std.Build) void {
         apps_pack.addArg("EFI\\apps\\zurl.efi");
         apps_pack.addFileArg(.{ .cwd_relative = p });
     }
-    const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps);
+    const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps, false);
 
     // gpu.script: the Weir Shell and goptest on a virtio-gpu.
     const gpu_pack = b.addRunArtifact(appfs_pack);
@@ -640,7 +652,9 @@ pub fn build(b: *std.Build) void {
     gpu_pack.addFileArg(test_shell_efi);
     gpu_pack.addArg("EFI\\apps\\goptest.efi");
     gpu_pack.addFileArg(app_build.efi(b, "goptest", b.path("apps/goptest/main.zig")));
-    const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps);
+    const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps, false);
+    // pci_guard.script: the gpu test apps, and the guard selftest in M-mode and S-mode.
+    const pci_bin = testFirmware(b, mod, main_ld, "weir-pci-test", gpu_apps, true);
 
     // disk.script and gpt.script: a FAT disk with no partition table, and a
     // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
@@ -678,7 +692,7 @@ pub fn build(b: *std.Build) void {
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
     vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
-    const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps);
+    const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, false);
     const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script" };
 
     {
@@ -707,6 +721,8 @@ pub fn build(b: *std.Build) void {
                 vars_bin
             else if (std.mem.eql(u8, name, "gpu.script"))
                 gpu_bin
+            else if (std.mem.eql(u8, name, "pci_guard.script"))
+                pci_bin
             else if (std.mem.eql(u8, name, "return.script"))
                 return_bin
             else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script") or std.mem.eql(u8, name, "services.script"))
@@ -722,7 +738,7 @@ pub fn build(b: *std.Build) void {
             if (disk != null and !(disk_tools and dtb_path != null)) {
                 continue;
             }
-            if (std.mem.eql(u8, name, "pci.script") and !(disk_tools and dtb_path != null)) {
+            if ((std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) and !(disk_tools and dtb_path != null)) {
                 continue;
             }
             // reset.script needs the poweroff device of the QEMU virt tree, and
@@ -732,7 +748,7 @@ pub fn build(b: *std.Build) void {
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "pci_guard.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
@@ -749,7 +765,7 @@ pub fn build(b: *std.Build) void {
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
             if (std.mem.eql(u8, name, "gpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
-            if (std.mem.eql(u8, name, "pci.script")) {
+            if (std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-pci,drive=pcidisk,disable-legacy=on", "-device", "virtio-gpu-pci" });

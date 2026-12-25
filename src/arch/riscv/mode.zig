@@ -49,6 +49,23 @@ const MIE_MSIE: usize = 1 << 3; // machine software (CLINT IPI relay)
 // that expects hardware misalignment support.
 const MEDELEG: usize = 0xb1af;
 
+/// Set before runSupervisor when Weir drivers use guarded MMIO in S-mode. The
+/// next enterSupervisor keeps load and store access faults in M-mode and clears it.
+pub var keep_access_faults = false;
+
+pub const access_faults: usize = 1 << 5 | 1 << 7;
+
+/// Gives load and store access faults back to S-mode.
+pub fn delegateAccessFaults() void {
+    keep_access_faults = false;
+    csr.set("medeleg", access_faults);
+}
+
+/// Tells if the hart delegates load and store access faults to S-mode.
+pub fn accessFaultsDelegated() bool {
+    return csr.read("medeleg") & access_faults == access_faults;
+}
+
 // Interrupts delegated to S-mode: SSIP (1), STIP (5), SEIP (9).
 const MIDELEG: usize = 0x222;
 
@@ -126,6 +143,8 @@ pub fn runSupervisor(entry: usize, a0: usize, a1: usize) usize {
     returnable = true;
     const status = image_ctx.call(&return_ctx, @intFromPtr(&enterNext), null, @ptrCast(&next_entry));
     returnable = false;
+    // The image returned before ExitBootServices.
+    delegateAccessFaults();
 
     // The trap vector set mscratch to the top of the trap stack before the
     // SBI call, so the trap path needs no repair.
@@ -224,6 +243,9 @@ pub fn enterSupervisor(entry: usize, hartid: usize, dtb: usize) noreturn {
     // trap would go to the supervisor, which cannot service it.
     var medeleg = MEDELEG;
     if (!csrImplemented("time")) medeleg &= ~@as(usize, 1 << 2);
+    if (keep_access_faults) medeleg &= ~access_faults;
+    // Only this entry keeps them. A later hart start delegates them.
+    keep_access_faults = false;
     csr.write("medeleg", medeleg);
     csr.write("mideleg", MIDELEG);
 

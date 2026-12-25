@@ -205,13 +205,18 @@ fn probe(eid: usize) usize {
 
 /// The Weir firmware calls. The variable call takes the address of the request
 /// block in a0. The image returned call takes the status of the first EFI image
-/// in a0, and comes back only when it is denied.
+/// in a0, and comes back only when it is denied. The exit boot services call
+/// gives load and store access faults back to S-mode.
 fn vendor(fid: usize, args: [6]usize) Ret {
     return switch (fid) {
         rt_abi.fid_call => vars.call(args[0]),
         rt_abi.fid_image_returned => {
             mode.imageReturned(args[0]);
             return .{ .err = SBI_ERR_DENIED };
+        },
+        rt_abi.fid_exit_boot_services => {
+            mode.delegateAccessFaults();
+            return .{};
         },
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };

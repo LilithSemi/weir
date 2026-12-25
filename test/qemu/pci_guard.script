@@ -1,0 +1,9 @@
+# Guarded mmio recovers from an access fault in M-mode and S-mode. When the
+# shell exits, the hart delegates access faults to S-mode again.
+timeout 60
+expect [pci] guard selftest m-mode ok
+expect [pci] guard selftest s-mode ok
+expect fs0:\>
+send exit
+expect [pci] guard selftest return ok
+expect [boot] the image returned

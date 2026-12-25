@@ -4,6 +4,12 @@ const soc = @import("soc");
 const console = @import("../console/console.zig");
 const ecam = @import("ecam.zig");
 const scan = soc.pci_scan;
+const mode = @import("../arch/riscv/mode.zig");
+const guard = @import("guard.zig");
+const pci_options = @import("pci_options");
+
+// A hole in the QEMU virt map, between the flash and the ECAM.
+const selftest_address: usize = 0x2fff_0000;
 
 var table: scan.Table = .{};
 var scanned = false;
@@ -18,6 +24,14 @@ pub fn init() void {
     }
     scanned = true;
     report();
+    guardSelftest("m-mode");
+}
+
+/// Checks that a guarded read and write of an address with no device return failure.
+pub fn guardSelftest(comptime mode_name: []const u8) void {
+    if (!pci_options.guard_selftest) return;
+    const ok = guard.read(u32, selftest_address) == null and !guard.write(u32, selftest_address, 0);
+    console.out.writeAll(if (ok) "[pci] guard selftest " ++ mode_name ++ " ok\n" else "[pci] guard selftest " ++ mode_name ++ " failed\n") catch {};
 }
 
 fn report() void {
@@ -45,4 +59,11 @@ pub fn functions() []const scan.Function {
 pub fn exitBootServices() void {
     const host = soc.pci_host orelse return;
     if (scanned) scan.exit(ecam.config(@intCast(host.ecam_base)), &table);
+}
+
+/// Checks that the hart delegates access faults again after the image returns.
+pub fn returnSelftest() void {
+    if (!pci_options.guard_selftest) return;
+    const ok = mode.accessFaultsDelegated();
+    console.out.writeAll(if (ok) "[pci] guard selftest return ok\n" else "[pci] guard selftest return failed\n") catch {};
 }

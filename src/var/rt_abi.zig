@@ -6,6 +6,8 @@ pub const eid: usize = 0x0A575249;
 pub const fid_call: usize = 0;
 /// The first EFI image returned. a0 holds its status.
 pub const fid_image_returned: usize = 1;
+/// ExitBootServices ran. M-mode gives load and store access faults back to S-mode.
+pub const fid_exit_boot_services: usize = 2;
 
 pub const max_name_units = 256;
 pub const max_data_len = 32 * 1024;
