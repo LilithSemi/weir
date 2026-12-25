@@ -561,6 +561,12 @@ pub fn build(b: *std.Build) void {
     });
     rcp_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rcp_test_mod })).step);
+    const qemu_console_test_mod = b.createModule(.{
+        .root_source_file = b.path("tools/qemu_console.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qemu_console_test_mod })).step);
 
     // `zig build qemu` boots the firmware under QEMU's virt machine.
     const run = b.addSystemCommand(&.{
