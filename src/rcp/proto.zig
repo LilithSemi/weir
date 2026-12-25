@@ -30,6 +30,7 @@ pub const Type = enum(u8) {
     net_up = 6,
     hello = 7,
     blk_stream = 8,
+    blk_zero = 9,
     ok = 0x80,
     err = 0x81,
 };
@@ -283,6 +284,54 @@ pub const BlkStream = struct {
     /// The pad bytes after a frame that ends at `stream_offset`.
     pub fn pad(stream_offset: u64) u2 {
         return @truncate(0 -% stream_offset);
+    }
+
+    /// The reply to a BLK_STREAM. Over the data as 64-bit little-endian words,
+    /// `a` adds each word and `b` adds each new `a`, both mod 2^64.
+    pub const Sum = struct {
+        a: u64 = 0,
+        b: u64 = 0,
+
+        pub const size = 16;
+
+        /// `words` is a whole count of 8-byte words.
+        pub fn update(self: *Sum, words: []align(8) const u8) void {
+            assert(words.len % 8 == 0);
+            const ws = std.mem.bytesAsSlice(u64, words);
+            var a = self.a;
+            var b = self.b;
+            for (ws) |w| {
+                a +%= std.mem.littleToNative(u64, w);
+                b +%= a;
+            }
+            self.a = a;
+            self.b = b;
+        }
+
+        pub fn write(self: Sum, out: []u8) usize {
+            assert(out.len >= size);
+            std.mem.writeInt(u64, out[0..8], self.a, .little);
+            std.mem.writeInt(u64, out[8..16], self.b, .little);
+            return size;
+        }
+    };
+};
+
+/// Asks for `count` zero blocks from `lba`, with no data on the wire.
+pub const BlkZero = struct {
+    dev: u8,
+    lba: u64,
+    count: u32,
+
+    const Impl = DevRange(BlkZero);
+
+    pub fn read(bytes: []const u8) ParseError!BlkZero {
+        return Impl.read(bytes);
+    }
+
+    /// `out` must hold 13 bytes.
+    pub fn write(self: BlkZero, out: []u8) usize {
+        return Impl.write(self, out);
     }
 };
 
@@ -770,4 +819,28 @@ test "ErrCode values match the board" {
 test {
     _ = @import("proto_vectors.zig");
     _ = @import("crc32.zig");
+}
+
+test "the stream sum adds the words and the running sums" {
+    var bytes: [24]u8 align(8) = undefined;
+    std.mem.writeInt(u64, bytes[0..8], 1, .little);
+    std.mem.writeInt(u64, bytes[8..16], 2, .little);
+    std.mem.writeInt(u64, bytes[16..24], std.math.maxInt(u64), .little);
+    var whole: BlkStream.Sum = .{};
+    whole.update(&bytes);
+    try testing.expectEqual(@as(u64, 2), whole.a);
+    try testing.expectEqual(@as(u64, 1 + 3 + 2), whole.b);
+
+    var parts: BlkStream.Sum = .{};
+    parts.update(bytes[0..8]);
+    parts.update(bytes[8..24]);
+    try testing.expectEqual(whole, parts);
+
+    var swapped: [24]u8 align(8) = bytes;
+    swapped[0..8].* = bytes[8..16].*;
+    swapped[8..16].* = bytes[0..8].*;
+    var other: BlkStream.Sum = .{};
+    other.update(&swapped);
+    try testing.expectEqual(whole.a, other.a);
+    try testing.expect(whole.b != other.b);
 }

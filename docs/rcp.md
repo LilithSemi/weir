@@ -43,6 +43,8 @@ A build without `-Drcp` prints that it has no RCP server and boots as usual.
 | BLK_WRITE | Empty. The data must be a multiple of 512 bytes. |
 | BLK_READ | The block data, up to 64 KiB. |
 | BLK_HASH | The SHA-256 of `count` blocks. |
+| BLK_STREAM | TCP only. The data follows the frame with no CRC. See below. |
+| BLK_ZERO | Empty, after Weir writes `count` zero blocks. |
 | NET_UP | The network address, the port and the token. JTAG only. See below. |
 | HELLO | Empty. TCP only. It must be the first request. |
 | REBOOT | Empty, then a reset. With the `shell` mode, the Weir Shell starts with no reset (see [apps.md](apps.md)). The mode request stays set only with `stay_rcp`. |
@@ -143,6 +145,32 @@ connect again for 5 s. A client that sent the token keeps its connection. When
 a new peer sends a SYN, Weir sends a keepalive probe to the old peer. A peer
 that does not answer in 1 s is dead, and a SYN in the next second takes its
 place.
+
+### BLK_STREAM
+
+The payload is `dev`, `lba` and `count`, as for BLK_HASH. The block data
+follows the frame as raw bytes, after 0 to 3 zero pad bytes. The pad puts the
+first data byte at a multiple of 4 from the first byte of the connection, and
+the HELLO frame counts. The data has no frame CRC, because TCP and the
+Ethernet FCS cover it.
+
+Weir writes the data in parts of 64 KiB as it comes in. After the last block
+it replies with 16 bytes, `a` then `b` as u64 little endian, over the data as
+64-bit little-endian words:
+
+```
+a = 0, b = 0
+for each word w: a = a + w, b = b + a    (both mod 2^64)
+```
+
+The host computes the same sum and compares it. The sum shows what Weir got
+and gave to the card. Only a BLK_HASH that reads the blocks back shows what
+the card holds.
+
+After a range, device or write error, Weir still reads the rest of the data,
+then replies with the error, so the next frame decodes. A write error gives the
+first block that failed. A count of 0 gives code 2. On JTAG the request gives
+code 1.
 
 ### Errors
 

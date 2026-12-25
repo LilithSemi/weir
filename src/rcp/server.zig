@@ -17,6 +17,9 @@ pub const block_size = 512;
 /// The most blocks that one BLK_READ reply holds.
 pub const max_read_blocks = 64 * 1024 / block_size;
 
+/// The most stream data that the server holds before it writes it.
+const stream_chunk = 64 * 1024;
+
 pub const ErrCode = proto.ErrCode;
 
 pub const Options = struct {
@@ -60,8 +63,23 @@ const Failure = struct {
 const Outcome = union(enum) {
     ok: []const u8,
     err: Failure,
-    /// The reply comes later from the caller.
+    /// The reply comes later, from the caller or after the data of a stream.
     later,
+};
+
+/// A BLK_STREAM whose data is still coming in.
+const Stream = struct {
+    seq: u16,
+    /// Null after a range or device error. The data is still read and dropped.
+    block: ?Block,
+    /// The first block of the data in the payload buffer.
+    lba: u64,
+    /// The blocks that did not come in yet.
+    left: u32,
+    pad: u2,
+    filled: usize = 0,
+    sum: proto.BlkStream.Sum = .{},
+    failure: ?Failure = null,
 };
 
 pub fn Server(comptime Transport: type) type {
@@ -72,6 +90,9 @@ pub fn Server(comptime Transport: type) type {
         /// False until a HELLO with the token, on a transport with a token.
         open: bool,
         decoder: proto.Decoder,
+        stream: ?Stream,
+        /// The bytes read since the last reset, for the pad of a BLK_STREAM.
+        rx_total: u64,
         payload: [proto.max_payload]u8 align(8),
         frame: [proto.header_len + proto.max_payload + proto.trailer_len]u8,
 
@@ -100,9 +121,11 @@ pub fn Server(comptime Transport: type) type {
             self.reset();
         }
 
-        /// For a new client: drops the partial frame, and asks for a HELLO again.
+        /// For a new client: drops the partial frame and stream, and asks for a HELLO again.
         pub fn reset(self: *Self) void {
             self.decoder.reset();
+            self.stream = null;
+            self.rx_total = 0;
             self.open = self.token == null;
         }
 
@@ -110,11 +133,15 @@ pub fn Server(comptime Transport: type) type {
         /// stops after a REBOOT reply or a NET_UP request, so the caller can act.
         pub fn poll(self: *Self) Action {
             while (true) {
+                if (self.stream != null) {
+                    if (!self.pumpStream()) break;
+                    continue;
+                }
                 if (bulk_rx) {
                     const space = self.decoder.payloadSpace();
-                    if (space.len > 0) self.decoder.advance(self.transport.rxRead(space));
+                    if (space.len > 0) self.decoder.advance(self.rxSome(space));
                 }
-                const byte = self.transport.rxByte() orelse break;
+                const byte = self.rxByte() orelse break;
                 const frame = self.decoder.feed(byte) orelse continue;
                 const action = self.answer(frame);
                 if (action != .none) return action;
@@ -202,7 +229,8 @@ pub fn Server(comptime Transport: type) type {
                     break :blk .later;
                 },
                 .hello => self.hello(frame.payload, action),
-                .blk_stream => .{ .err = .{ .code = .not_open, .msg = "no stream" } },
+                .blk_stream => self.blkStream(frame.payload, frame.seq),
+                .blk_zero => self.blkZero(frame.payload),
                 .ok, .err => .{ .err = .{ .code = .not_a_request, .msg = "not a req" } },
             };
         }
@@ -240,14 +268,96 @@ pub fn Server(comptime Transport: type) type {
             };
             // The decoder puts the data on an 8-byte boundary, so the SD
             // driver can use its multi-block path with no copy.
-            const data = req.data;
-            if (block.writeBlocks(req.lba, @intCast(count), data)) return .{ .ok = "" };
-            // Write again block by block to find the block that failed.
-            for (0..count) |i| {
-                if (!block.writeBlocks(req.lba + i, 1, data[i * block_size ..][0..block_size]))
-                    return .{ .err = .{ .code = .io, .lba = req.lba + i, .msg = "write failed" } };
+            if (writeAll(block, req.lba, req.data)) |f| return .{ .err = f };
+            return .{ .ok = "" };
+        }
+
+        fn blkZero(self: *Self, bytes: []const u8) Outcome {
+            const req = proto.BlkZero.read(bytes) catch return badRequest();
+            const block = switch (self.device(req.dev, req.lba, req.count)) {
+                .ok => |b| b,
+                .err => |f| return .{ .err = f },
+            };
+            const zeros = self.payload[0..stream_chunk];
+            @memset(zeros, 0);
+            var done: u32 = 0;
+            while (done < req.count) {
+                const n: u32 = @min(req.count - done, stream_chunk / block_size);
+                if (writeAll(block, req.lba + done, zeros[0 .. @as(usize, n) * block_size])) |f| return .{ .err = f };
+                done += n;
             }
             return .{ .ok = "" };
+        }
+
+        /// The data of the stream comes after the reply to this frame is due,
+        /// so `pumpStream` sends the reply after the last block.
+        fn blkStream(self: *Self, bytes: []const u8, seq: u16) Outcome {
+            if (self.token == null) return .{ .err = .{ .code = .bad_request, .msg = "stream is for tcp" } };
+            const req = proto.BlkStream.read(bytes) catch return badRequest();
+            if (req.count == 0) return .{ .err = .{ .code = .bad_length, .lba = req.lba, .msg = "no blocks" } };
+            var s: Stream = .{
+                .seq = seq,
+                .block = null,
+                .lba = req.lba,
+                .left = req.count,
+                .pad = proto.BlkStream.pad(self.rx_total),
+            };
+            switch (self.device(req.dev, req.lba, req.count)) {
+                .ok => |b| s.block = b,
+                .err => |f| s.failure = f,
+            }
+            self.stream = s;
+            return .later;
+        }
+
+        /// Reads the stream data that waits in the transport. Gives false when
+        /// no byte came in.
+        fn pumpStream(self: *Self) bool {
+            const s = &self.stream.?;
+            while (s.pad > 0) {
+                _ = self.rxByte() orelse return false;
+                s.pad -= 1;
+            }
+            const target = @min(stream_chunk, @as(usize, s.left) * block_size);
+            const n = self.rxSome(self.payload[s.filled..target]);
+            s.filled += n;
+            if (s.filled < target) return n > 0;
+
+            const data = self.payload[0..target];
+            s.sum.update(data);
+            if (s.failure == null) s.failure = writeAll(s.block.?, s.lba, data);
+            const blocks: u32 = @intCast(target / block_size);
+            s.lba += blocks;
+            s.left -= blocks;
+            s.filled = 0;
+            if (s.left > 0) return true;
+
+            const done = s.*;
+            self.stream = null;
+            if (done.failure) |f| {
+                self.reply(done.seq, .{ .err = f });
+            } else {
+                const len = done.sum.write(&self.payload);
+                self.reply(done.seq, .{ .ok = self.payload[0..len] });
+            }
+            return true;
+        }
+
+        fn rxByte(self: *Self) ?u8 {
+            const byte = self.transport.rxByte() orelse return null;
+            self.rx_total += 1;
+            return byte;
+        }
+
+        fn rxSome(self: *Self, buf: []u8) usize {
+            var n: usize = 0;
+            if (bulk_rx) {
+                n = self.transport.rxRead(buf);
+            } else {
+                while (n < buf.len) : (n += 1) buf[n] = self.transport.rxByte() orelse break;
+            }
+            self.rx_total += n;
+            return n;
         }
 
         fn blkRead(self: *Self, bytes: []const u8) Outcome {
@@ -288,6 +398,18 @@ pub fn Server(comptime Transport: type) type {
 
 fn badRequest() Outcome {
     return .{ .err = .{ .code = .bad_request, .msg = "bad payload" } };
+}
+
+/// Writes `data` from `lba`. On a failure it writes again block by block and
+/// gives the first block that failed.
+fn writeAll(block: Block, lba: u64, data: []const u8) ?Failure {
+    const count = data.len / block_size;
+    if (block.writeBlocks(lba, @intCast(count), data)) return null;
+    for (0..count) |i| {
+        if (!block.writeBlocks(lba + i, 1, data[i * block_size ..][0..block_size]))
+            return .{ .code = .io, .lba = lba + i, .msg = "write failed" };
+    }
+    return null;
 }
 
 const testing = std.testing;
@@ -334,40 +456,46 @@ const Fake = struct {
     }
 };
 
-const Ram = struct {
-    mem: [64 * block_size]u8 = @splat(0),
-    writes: u32 = 0,
-    last_count: u32 = 0,
-    last_addr: usize = 0,
-    /// A write that holds this block fails.
-    bad_lba: ?u64 = null,
+fn RamOf(comptime blocks: usize) type {
+    return struct {
+        const RamDev = @This();
 
-    fn read(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]u8) bool {
-        const self: *Ram = @ptrCast(@alignCast(ctx));
-        @memcpy(buf[0 .. count * block_size], self.mem[lba * block_size ..][0 .. count * block_size]);
-        return true;
-    }
+        mem: [blocks * block_size]u8 = @splat(0),
+        writes: u32 = 0,
+        last_count: u32 = 0,
+        last_addr: usize = 0,
+        /// A write that holds this block fails.
+        bad_lba: ?u64 = null,
 
-    fn write(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]const u8) bool {
-        const self: *Ram = @ptrCast(@alignCast(ctx));
-        self.writes += 1;
-        self.last_count = count;
-        self.last_addr = @intFromPtr(buf);
-        if (self.bad_lba) |bad| if (bad >= lba and bad < lba + count) return false;
-        @memcpy(self.mem[lba * block_size ..][0 .. count * block_size], buf[0 .. count * block_size]);
-        return true;
-    }
+        fn read(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]u8) bool {
+            const self: *RamDev = @ptrCast(@alignCast(ctx));
+            @memcpy(buf[0 .. count * block_size], self.mem[lba * block_size ..][0 .. count * block_size]);
+            return true;
+        }
 
-    fn block(self: *Ram) Block {
-        return .{
-            .ctx = self,
-            .block_size = block_size,
-            .num_blocks = self.mem.len / block_size,
-            .read_blocks = read,
-            .write_blocks = write,
-        };
-    }
-};
+        fn write(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]const u8) bool {
+            const self: *RamDev = @ptrCast(@alignCast(ctx));
+            self.writes += 1;
+            self.last_count = count;
+            self.last_addr = @intFromPtr(buf);
+            if (self.bad_lba) |bad| if (bad >= lba and bad < lba + count) return false;
+            @memcpy(self.mem[lba * block_size ..][0 .. count * block_size], buf[0 .. count * block_size]);
+            return true;
+        }
+
+        fn block(self: *RamDev) Block {
+            return .{
+                .ctx = self,
+                .block_size = block_size,
+                .num_blocks = self.mem.len / block_size,
+                .read_blocks = read,
+                .write_blocks = write,
+            };
+        }
+    };
+}
+
+const Ram = RamOf(64);
 
 // Too large for the stack of a test.
 var test_server: Server(*Fake) = undefined;
@@ -778,4 +906,135 @@ test "a NET_UP keeps the address only with the same mode and static address" {
         }
         try testing.expectEqual(NetUpStep.new_address, netUpStep(static, moved));
     }
+}
+
+const BigRam = RamOf(320);
+
+// The stream tests use a device with room for more than one 64 KiB chunk.
+var test_big_ram: BigRam = .{};
+var test_stream: [proto.header_len + 13 + proto.trailer_len + 3 + 300 * block_size]u8 = undefined;
+
+fn setUpStream(server: anytype, transport: anytype) !void {
+    test_big_ram = .{};
+    test_devices = .{test_big_ram.block()};
+    server.init(transport, &test_devices, .{ .token = test_token });
+}
+
+/// The BLK_STREAM frame, the pad for the stream offset `at`, then `data`.
+fn streamRequest(seq: u16, lba: u64, data: []const u8, at: u64) []const u8 {
+    var payload: [13]u8 = undefined;
+    const count: u32 = @intCast(data.len / block_size);
+    _ = (proto.BlkStream{ .dev = 0, .lba = lba, .count = count }).write(&payload);
+    const n = proto.encode(&test_stream, .blk_stream, seq, &payload) catch unreachable;
+    const pad = proto.BlkStream.pad(at + n);
+    @memset(test_stream[n..][0..pad], 0);
+    @memcpy(test_stream[n + pad ..][0..data.len], data);
+    return test_stream[0 .. n + pad + data.len];
+}
+
+fn expectSum(reply: ?proto.Frame, data: []align(8) const u8) !void {
+    const frame = reply orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, frame.kind);
+    var want: proto.BlkStream.Sum = .{};
+    want.update(data);
+    var bytes: [proto.BlkStream.Sum.size]u8 = undefined;
+    _ = want.write(&bytes);
+    try testing.expectEqualSlices(u8, &bytes, frame.payload);
+}
+
+fn fill(data: []u8, seed: u8) void {
+    for (data, 0..) |*b, i| b.* = @truncate(i *% 31 +% seed);
+}
+
+test "a stream after each pad writes its blocks and replies with the sum" {
+    try setUpStream(&test_server, &test_fake);
+    try testing.expectEqual(proto.Type.ok, exchange(helloRequest(1, test_token)).?.kind);
+    var data: [3 * block_size]u8 align(8) = undefined;
+    for (0..4) |skew| {
+        fill(&data, @intCast(skew));
+        // Bytes before a frame do not decode, but they move the stream offset.
+        var lead: [3]u8 = @splat(0);
+        try testing.expect(exchange(lead[0..skew]) == null);
+        const lba = 10 + skew * 4;
+        try expectSum(exchange(streamRequest(@intCast(2 + skew), lba, &data, test_server.rx_total)), &data);
+        try testing.expectEqualSlices(u8, &data, test_big_ram.mem[lba * block_size ..][0..data.len]);
+    }
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 9, "")).?.kind);
+}
+
+test "a stream that comes in two parts replies after the last part" {
+    try setUpStream(&test_server, &test_fake);
+    _ = exchange(helloRequest(1, test_token));
+    var data: [4 * block_size]u8 align(8) = undefined;
+    fill(&data, 5);
+    const bytes = streamRequest(2, 0, &data, test_server.rx_total);
+    try testing.expect(exchange(bytes[0 .. bytes.len - 700]) == null);
+    try expectSum(exchange(bytes[bytes.len - 700 ..]), &data);
+    try testing.expectEqualSlices(u8, &data, test_big_ram.mem[0..data.len]);
+}
+
+test "a stream of 300 blocks with the bulk calls writes in 64 KiB parts" {
+    test_bulk = .{};
+    try setUpStream(&test_bulk_server, &test_bulk);
+    _ = bulkExchange(helloRequest(1, test_token));
+    const data = try testing.allocator.alignedAlloc(u8, .@"8", 300 * block_size);
+    defer testing.allocator.free(data);
+    fill(data, 9);
+    try expectSum(bulkExchange(streamRequest(2, 4, data, test_bulk_server.rx_total)), data);
+    try testing.expectEqualSlices(u8, data, test_big_ram.mem[4 * block_size ..][0..data.len]);
+    try testing.expectEqual(@as(u32, 3), test_big_ram.writes);
+    try testing.expectEqual(@as(u32, 44), test_big_ram.last_count);
+}
+
+test "a write error in a stream reads the rest of the data, then gives the first bad block" {
+    test_bulk = .{};
+    try setUpStream(&test_bulk_server, &test_bulk);
+    _ = bulkExchange(helloRequest(1, test_token));
+    test_big_ram.bad_lba = 140;
+    const data = try testing.allocator.alignedAlloc(u8, .@"8", 300 * block_size);
+    defer testing.allocator.free(data);
+    fill(data, 3);
+    const reply = bulkExchange(streamRequest(2, 0, data, test_bulk_server.rx_total));
+    try expectErr(reply, .io);
+    try testing.expectEqual(@as(u64, 140), (try proto.Err.read(reply.?.payload)).lba);
+    try testing.expectEqual(proto.Type.ok, bulkExchange(request(.info, 3, "")).?.kind);
+}
+
+test "a stream past the end of the device reads its data, then gives ERR 6" {
+    try setUpStream(&test_server, &test_fake);
+    _ = exchange(helloRequest(1, test_token));
+    var data: [4 * block_size]u8 align(8) = undefined;
+    fill(&data, 1);
+    try expectErr(exchange(streamRequest(2, 318, &data, test_server.rx_total)), .out_of_range);
+    try testing.expectEqual(@as(u32, 0), test_big_ram.writes);
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 3, "")).?.kind);
+}
+
+test "a stream on JTAG or with no blocks is refused at once" {
+    setUp();
+    var payload: [13]u8 = undefined;
+    _ = (proto.BlkStream{ .dev = 0, .lba = 0, .count = 1 }).write(&payload);
+    try expectErr(exchange(request(.blk_stream, 1, &payload)), .bad_request);
+
+    setUpTcp();
+    _ = exchange(helloRequest(1, test_token));
+    _ = (proto.BlkStream{ .dev = 0, .lba = 0, .count = 0 }).write(&payload);
+    try expectErr(exchange(request(.blk_stream, 2, &payload)), .bad_length);
+    try testing.expectEqual(proto.Type.ok, exchange(request(.info, 3, "")).?.kind);
+}
+
+test "BLK_ZERO writes zeros over old data and gives the first bad block" {
+    setUp();
+    @memset(&test_ram.mem, 0xff);
+    var payload: [13]u8 = undefined;
+    _ = (proto.BlkZero{ .dev = 0, .lba = 2, .count = 5 }).write(&payload);
+    try testing.expectEqual(proto.Type.ok, exchange(request(.blk_zero, 1, &payload)).?.kind);
+    try testing.expect(std.mem.allEqual(u8, test_ram.mem[0 .. 2 * block_size], 0xff));
+    try testing.expect(std.mem.allEqual(u8, test_ram.mem[2 * block_size .. 7 * block_size], 0));
+    try testing.expect(std.mem.allEqual(u8, test_ram.mem[7 * block_size ..], 0xff));
+
+    test_ram.bad_lba = 4;
+    const reply = exchange(request(.blk_zero, 2, &payload));
+    try expectErr(reply, .io);
+    try testing.expectEqual(@as(u64, 4), (try proto.Err.read(reply.?.payload)).lba);
 }
