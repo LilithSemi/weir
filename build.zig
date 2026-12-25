@@ -632,6 +632,15 @@ pub fn build(b: *std.Build) void {
     }
     const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps);
 
+    // gpu.script: the Weir Shell and goptest on a virtio-gpu.
+    const gpu_pack = b.addRunArtifact(appfs_pack);
+    const gpu_apps = gpu_pack.addOutputFileArg("weir-gpu-test.img");
+    gpu_pack.addArg("EFI\\apps\\shell.efi");
+    gpu_pack.addFileArg(test_shell_efi);
+    gpu_pack.addArg("EFI\\apps\\goptest.efi");
+    gpu_pack.addFileArg(app_build.efi(b, "goptest", b.path("apps/goptest/main.zig")));
+    const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps);
+
     // disk.script and gpt.script: a FAT disk with no partition table, and a
     // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
     // Weir finds a virtio disk only through a device tree, such as the one
@@ -695,6 +704,8 @@ pub fn build(b: *std.Build) void {
             }
             const firmware = if (uses_vars)
                 vars_bin
+            else if (std.mem.eql(u8, name, "gpu.script"))
+                gpu_bin
             else if (std.mem.eql(u8, name, "return.script"))
                 return_bin
             else if (std.mem.eql(u8, name, "apps.script") or std.mem.eql(u8, name, "zurl.script") or std.mem.eql(u8, name, "services.script"))
@@ -710,13 +721,14 @@ pub fn build(b: *std.Build) void {
             if (disk != null and !(disk_tools and dtb_path != null)) {
                 continue;
             }
-            // reset.script needs the poweroff device of the QEMU virt tree.
-            if (std.mem.eql(u8, name, "reset.script") and dtb_path == null) {
+            // reset.script needs the poweroff device of the QEMU virt tree, and
+            // gpu.script needs its virtio-mmio slots.
+            if ((std.mem.eql(u8, name, "reset.script") or std.mem.eql(u8, name, "gpu.script")) and dtb_path == null) {
                 continue;
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "other_key.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {
@@ -732,6 +744,7 @@ pub fn build(b: *std.Build) void {
                 run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
+            if (std.mem.eql(u8, name, "gpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
             if (uses_vars) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("if=pflash,unit=1,format=raw,file=", blankFlash(b, name));

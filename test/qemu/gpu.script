@@ -1,0 +1,16 @@
+# The GOP shows on a virtio-gpu. A Blt fill and a direct framebuffer write
+# both reach the QEMU screen.
+timeout 60
+expect [display] 1280x800 x8r8g8b8, framebuffer at
+expect fs0:\>
+send goptest
+expect goptest: 1280x800
+expect goptest: blt
+screendump blt.ppm
+pixel 40 40 ff0000
+pixel 2 2 000000
+expect goptest: direct
+screendump direct.ppm
+pixel 120 40 00ff00
+byte 0d
+expect fs0:\>

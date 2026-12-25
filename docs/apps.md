@@ -140,6 +140,10 @@ zig build qemu-test -Ddtb=riscv-virt.dtb
 
 Without the tree, these scripts do not run.
 
+`gpu.script` also needs the tree. It boots with `-device virtio-gpu-device` and
+runs the test app `goptest`. The script commands `screendump` and `pixel` save
+the QEMU screen and check the color of one pixel.
+
 The variable scripts, such as `vartest.script`, run on a test firmware with
 the Weir Shell and the test app `vartest`. Each run gets a new 32 MiB flash
 file of 0xff bytes for the variable store, and the GPT test disk read only.
