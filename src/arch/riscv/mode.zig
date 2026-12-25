@@ -34,6 +34,9 @@ fn payloadStack(hartid: usize) ?*[1 << 20]u8 {
 const MSTATUS_MPP_MASK: usize = 3 << 11;
 const MSTATUS_MPP_S: usize = 1 << 11; // MPP = 0b01 (Supervisor)
 const MSTATUS_MPIE: usize = 1 << 7;
+const MSTATUS_FS_INITIAL: usize = 1 << 13;
+const MISA_F: usize = 1 << 5;
+const MISA_D: usize = 1 << 3;
 
 const MIE_MSIE: usize = 1 << 3; // machine software (CLINT IPI relay)
 
@@ -263,6 +266,9 @@ pub fn enterSupervisor(entry: usize, hartid: usize, dtb: usize) noreturn {
     mstatus &= ~MSTATUS_MPP_MASK;
     mstatus |= MSTATUS_MPP_S;
     mstatus |= MSTATUS_MPIE;
+    // Turn on the FPU for the payload when the hart has one. Weir itself does
+    // not use the float registers, so its traps keep the payload state.
+    if (csr.read("misa") & (MISA_F | MISA_D) != 0) mstatus |= MSTATUS_FS_INITIAL;
     csr.write("mstatus", mstatus);
 
     // Diagnostic S-mode trap sink until the payload installs its own handler.
