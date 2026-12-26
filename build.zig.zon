@@ -13,8 +13,8 @@
             .hash = "dtree-0.1.0-76to8F7kAAD-G7jPybrgZuWwvRQV8SmMXQilS86JCIpA",
         },
         .uefi = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/uefi.zig#78bea1eeef6c674c04010c30338f4165bfb2042d",
-            .hash = "uefi-0.1.0-1okz4Ww1AQD_5solPdscCUVSN1e1LNwK0ihZxPBsVxIT",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/uefi.zig#0c214ac747a1056141856766101571a3fecabcda",
+            .hash = "uefi-0.1.0-1okz4WGpAQB4Wg27Zv2uj1wUVxxk5a9CLxbhK9i6jpfE",
         },
     },
     .paths = .{""},

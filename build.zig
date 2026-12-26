@@ -259,20 +259,14 @@ pub fn build(b: *std.Build) void {
     // Zig cannot link a riscv64 PE. The apps link as a static PIE in ELF form,
     // and elf2efi writes the PE.
     const app_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .uefi, .ofmt = .elf });
-    const app_build: AppBuild = .{
-        .elf2efi = b.addExecutable(.{
-            .name = "elf2efi",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/elf2efi.zig"),
-                .target = b.graph.host,
-                .optimize = .ReleaseSafe,
-            }),
-        }),
+    const uefi_dep = b.dependency("uefi", .{
         .target = app_target,
-        .uefi = b.dependency("uefi", .{
-            .target = app_target,
-            .optimize = .ReleaseSmall,
-        }).module("uefi"),
+        .optimize = .ReleaseSmall,
+    });
+    const app_build: AppBuild = .{
+        .elf2efi = uefi_dep.artifact("elf2efi"),
+        .target = app_target,
+        .uefi = uefi_dep.module("uefi"),
         .start = b.createModule(.{
             .root_source_file = b.path("apps/common/start.zig"),
             .target = app_target,
@@ -480,7 +474,6 @@ pub fn build(b: *std.Build) void {
         "src/var/efi.zig",
         "src/var/log.zig",
         "src/var/rt_abi.zig",
-        "tools/elf2efi.zig",
     };
     for (pure_tests) |path| {
         const t = b.addTest(.{
