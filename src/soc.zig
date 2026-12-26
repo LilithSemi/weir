@@ -10,6 +10,7 @@ const conduit = @import("conduit");
 const flash_dt = @import("flash_dt.zig");
 const dt_reg = @import("dt_reg.zig");
 const pci_dt = @import("pci/dt.zig");
+const aia_dt = @import("aia_dt.zig");
 /// The scan code shares one module with the host reader above.
 pub const pci_scan = @import("pci/scan.zig");
 const has_dt = @import("build_options").has_dtb;
@@ -404,6 +405,32 @@ pub const pci_host: ?pci_dt.Host = if (has_dt) blk: {
     @setEvalBranchQuota(16_000_000);
     break :blk pci_dt.fromDtb(@embedFile("soc_dtb"));
 } else null;
+
+/// The AIA interrupt controllers, or null when the tree has none.
+pub const aia: ?aia_dt.Info = if (has_dt) blk: {
+    @setEvalBranchQuota(16_000_000);
+    const info = aia_dt.parse(@embedFile("soc_dtb")) catch |e|
+        @compileError("the AIA nodes of the tree: " ++ @errorName(e));
+    break :blk if (info.imsic_count == 0 and info.aplic_count == 0) null else info;
+} else null;
+
+const aia_hidden_found = blk: {
+    var out: [aia_dt.hidden_max]aia_dt.Path = undefined;
+    const n = if (aia) |info| info.hidden(&out) else 0;
+    var paths: [n]aia_dt.Path = undefined;
+    for (out[0..n], 0..) |p, i| paths[i] = p;
+    const final = paths;
+    break :blk final;
+};
+
+const aia_hidden_arr: [aia_hidden_found.len][]const u8 = blk: {
+    var names: [aia_hidden_found.len][]const u8 = undefined;
+    for (&aia_hidden_found, 0..) |*p, i| names[i] = p.slice();
+    break :blk names;
+};
+
+/// The full paths of the AIA nodes that the OS must not see.
+pub const aia_hidden: []const []const u8 = &aia_hidden_arr;
 
 const esp_at_id = "espressif,esp-at";
 

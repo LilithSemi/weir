@@ -33,6 +33,7 @@ const update_uart = @import("update/uart.zig");
 const sd_trace = @import("drivers/sd_trace.zig");
 const early_display = @import("display/early.zig");
 const pci = @import("pci/pci.zig");
+const fdt_edit = @import("boot/fdt_edit.zig");
 const sdhci = @import("drivers/sdhci.zig");
 const netboot = @import("net/netboot.zig");
 const ctrl_proto = @import("rcp/ctrl_proto.zig");
@@ -469,16 +470,18 @@ pub const Handoff = struct {
 };
 
 // Firmware-resident DTB copy. Weir hands it to an EFI app in reserved low RAM.
-// Only the UEFI/PE and boot-manager handoff paths use it, through stableDtb. A
-// size of 0 when none are enabled keeps it out of the zeroed bss. An embedded
-// tree is the only tree that Weir hands on, so the copy has its size.
+// The UEFI/PE and boot-manager handoff paths use it through stableDtb, and the
+// payload uses it when the tree has AIA nodes to hide. A size of 0 when none
+// apply keeps it out of the zeroed bss. An embedded tree is the only tree that
+// Weir hands on, so the copy has its size.
+const aia_edit = soc.aia_hidden.len != 0;
 const dtb_copy_len: usize =
-    if (!(config.disk_boot or config.boot_manager or config.pe_app != null))
+    if (!(config.disk_boot or config.boot_manager or config.pe_app != null or aia_edit))
         0
-    else if (config.dtb) |tree|
-        std.mem.alignForward(usize, tree.len, 8)
-    else
-        256 << 10;
+    else if (config.dtb) |tree| blk: {
+        const growth: usize = if (aia_edit) fdt_edit.growth_max else 0;
+        break :blk std.mem.alignForward(usize, tree.len + growth, 8);
+    } else 256 << 10;
 var dtb_copy: [dtb_copy_len]u8 align(8) = undefined;
 
 fn stableDtb(dtb: usize) usize {
@@ -488,6 +491,17 @@ fn stableDtb(dtb: usize) usize {
     if (std.mem.readInt(u32, hp[0..4], .big) != 0xd00dfeed) return dtb;
     const total = std.mem.readInt(u32, hp[4..8], .big);
     if (total == 0 or total > dtb_copy.len) return dtb;
+    // The copy already has the edits and cannot be its own source.
+    if (dtb == @intFromPtr(&dtb_copy)) return dtb;
+    if (aia_edit) {
+        const src = @as([*]const u8, @ptrFromInt(dtb))[0..total];
+        const tree = fdt_edit.edit(src, .{ .disable = soc.aia_hidden }, &dtb_copy) catch |e| {
+            console.err.print("[fdt] the AIA edit failed, {s}\n", .{@errorName(e)}) catch {};
+            return dtb;
+        };
+        patchMemorySize(tree);
+        return @intFromPtr(&dtb_copy);
+    }
     @memcpy(dtb_copy[0..total], @as([*]const u8, @ptrFromInt(dtb))[0..total]);
     patchMemorySize(dtb_copy[0..total]);
     return @intFromPtr(&dtb_copy);
@@ -750,8 +764,9 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     // The device tree Weir hands the OS: the embedded -Ddtb tree when present (it
     // carries Weir's own SoC view and any fix-ups), else the pointer the previous
     // stage passed in a1. Both the UEFI configuration table (DEVICE_TREE_GUID)
-    // and the payload a1 use this, so the tree reaches the OS even when a1 was
-    // null or a stale FSBL pointer. Linux on RISC-V prefers the DT and panics
+    // and the payload a1 use this, or its edited copy on a tree with AIA nodes
+    // to hide, so the tree reaches the OS even when a1 was null or a stale FSBL
+    // pointer. Linux on RISC-V prefers the DT and panics
     // (no CPU nodes) without it.
     const dtb_eff = if (config.dtb) |d| @intFromPtr(d.ptr) else dtb;
 
@@ -831,12 +846,13 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
         if (elf.load(image)) |entry| {
             // Hand the payload the same resolved tree (dtb_eff). The raw a1 dtb is a
             // null or stale FSBL pointer on this SoC, which sent the payload to a bad
-            // address and hung it.
+            // address and hung it. A tree with AIA nodes to hide goes through the copy.
+            const payload_dtb = if (aia_edit) entryDtb(dtb_stable) else dtb_eff;
             console.out.print(
                 "[loader] payload entry @ {x}, dtb @ {x}\n",
-                .{ entry, dtb_eff },
+                .{ entry, payload_dtb },
             ) catch {};
-            return .{ .entry = entry, .a0 = hartid, .a1 = dtb_eff };
+            return .{ .entry = entry, .a0 = hartid, .a1 = payload_dtb };
         } else |err| {
             console.err.print("[loader] ELF load failed: {s}\n", .{@errorName(err)}) catch {};
         }

@@ -36,6 +36,10 @@ var bindings: [scan.max_functions]Binding = @splat(.{});
 
 pub fn init() void {
     const host = soc.pci_host orelse return;
+    if (soc.aia) |info| {
+        if (info.pciMsiOk() == false)
+            console.out.writeAll("[pci] msi-parent of the host is not an S-level IMSIC, MSIs will not reach the OS\n") catch {};
+    }
     if (host.bus_end > 0) console.out.writeAll("[pci] scanning bus 0 only\n") catch {};
     const status: ?u32 = if (host.host_status) |at| @as(*const volatile u32, @ptrFromInt(@as(usize, @intCast(at)))).* else null;
     if (scan.run(ecam.config(@intCast(host.ecam_base)), host.windows, status, &table) == .not_ready) {

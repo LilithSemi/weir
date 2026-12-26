@@ -139,6 +139,7 @@ pub fn start(image: Loaded, dtb: usize) ?usize {
         .initrd = if (initrd) |bytes| .{ .base = @intFromPtr(bytes.ptr), .size = bytes.len } else null,
         .bootargs = image.cmdline,
         .reserve = reserve[0..count],
+        .disable = soc.aia_hidden,
     };
     const tree = fdt_edit.edit(src, edits, @as([*]u8, @ptrFromInt(fdt))[0..room]) catch |e| {
         console.err.print("[boot] Image: the device tree edit failed, {s}\n", .{@errorName(e)}) catch {};
