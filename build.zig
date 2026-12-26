@@ -98,6 +98,32 @@ fn blankFlash(b: *std.Build, name: []const u8) std.Build.LazyPath {
     return make.addOutputFileArg(b.fmt("{s}.flash", .{name}));
 }
 
+/// An ESP image that holds only `\EFI\BOOT\Image`, built from the test kernel
+/// at `root`. The kernel links at the base of the page pool of QEMU virt.
+fn imageOnlyEsp(b: *std.Build, target: std.Build.ResolvedTarget, name: []const u8, root: []const u8) std.Build.LazyPath {
+    const kernel = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = .ReleaseSmall,
+            .code_model = .medium,
+        }),
+    });
+    kernel.entry = .{ .symbol_name = "_start" };
+    kernel.setLinkerScript(b.path("test/qemu/image_kernel.ld"));
+    const disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v IMAGEESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/Image",
+    });
+    const img = disk.addOutputFileArg(b.fmt("{s}_esp.img", .{name}));
+    disk.addFileArg(kernel.addObjCopy(.{ .format = .binary }).getOutput());
+    return img;
+}
+
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
@@ -415,6 +441,7 @@ pub fn build(b: *std.Build) void {
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
         "src/apps/format.zig",
+        "src/arch/riscv/page_walk.zig",
         "src/boot/extlinux.zig",
         "src/boot/key_option.zig",
         "src/boot/linux_image.zig",
@@ -737,33 +764,16 @@ pub fn build(b: *std.Build) void {
     const image_efi_img = image_efi_disk.addOutputFileArg("image_efi.img");
     image_efi_disk.addFileArg(argtest_efi);
     image_efi_disk.addFileArg(image_bin);
-    // smp.script: a test kernel for two harts, alone on an ESP.
-    const smp_kernel = b.addExecutable(.{
-        .name = "smp_kernel",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("test/qemu/smp_kernel.zig"),
-            .target = target,
-            .optimize = .ReleaseSmall,
-            .code_model = .medium,
-        }),
-    });
-    smp_kernel.entry = .{ .symbol_name = "_start" };
-    smp_kernel.setLinkerScript(b.path("test/qemu/image_kernel.ld"));
-    const smp_esp_disk = b.addSystemCommand(&.{
-        "sh",
-        "-c",
-        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
-            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v SMPESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
-            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/Image",
-    });
-    const smp_esp_img = smp_esp_disk.addOutputFileArg("smp_esp.img");
-    smp_esp_disk.addFileArg(smp_kernel.addObjCopy(.{ .format = .binary }).getOutput());
+    // smp.script and fault.script: test kernels alone on an ESP.
+    const smp_esp_img = imageOnlyEsp(b, target, "smp_kernel", "test/qemu/smp_kernel.zig");
+    const fault_esp_img = imageOnlyEsp(b, target, "fault_kernel", "test/qemu/fault_kernel.zig");
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
         .{ .name = "image.script", .image = image_esp_img },
         .{ .name = "image_efi.script", .image = image_efi_img },
         .{ .name = "smp.script", .image = smp_esp_img },
+        .{ .name = "fault.script", .image = fault_esp_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a

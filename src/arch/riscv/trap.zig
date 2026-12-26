@@ -13,6 +13,7 @@ const sbi = @import("../../sbi/sbi.zig");
 const ipi = @import("../../sbi/ipi.zig");
 const console = @import("../../console/console.zig");
 const guard = @import("../../pci/guard.zig");
+const page_walk = @import("page_walk.zig");
 
 /// Saved integer registers, indexed by register number (x0 slot unused).
 pub const TrapFrame = extern struct {
@@ -20,6 +21,7 @@ pub const TrapFrame = extern struct {
 };
 
 // mcause exception codes.
+const CAUSE_FETCH_ACCESS = 1;
 const CAUSE_ILLEGAL_INSTRUCTION = 2;
 const CAUSE_MISALIGNED_LOAD = 4;
 const CAUSE_LOAD_ACCESS = 5;
@@ -28,6 +30,9 @@ const CAUSE_STORE_ACCESS = 7;
 const CAUSE_ECALL_U = 8;
 const CAUSE_ECALL_S = 9;
 const CAUSE_ECALL_M = 11;
+const CAUSE_FETCH_PAGE = 12;
+const CAUSE_LOAD_PAGE = 13;
+const CAUSE_STORE_PAGE = 15;
 
 // The `time` counter CSR (0xC01). On a core that omits it, an S-mode `rdtime`
 // traps here as illegal, and Weir serves it from the CLINT machine timer.
@@ -42,18 +47,43 @@ const MIE_MTIE: usize = 1 << 7;
 const MIP_SSIP: usize = 1 << 1;
 const MIP_STIP: usize = 1 << 5;
 
+const MSTATUS_SUM: usize = 1 << 18;
+const MSTATUS_MXR: usize = 1 << 19;
+
 pub export fn trapVector() align(4) linksection(".text") callconv(.naked) void {
     asm volatile (
-    // Switch to the private M-mode trap stack. sp takes mscratch (the stack
-    // top), and mscratch takes the interrupted sp. The interrupted context may
-    // be a paging-enabled supervisor whose sp is a virtual address, unusable in
-    // M-mode.
+    // A trap from S-mode or U-mode goes to the private M-mode trap stack: sp
+    // takes mscratch (the stack top), and mscratch takes the interrupted sp,
+    // which can be a virtual address. A trap from M-mode, such as a fault at a
+    // guarded access in a handler, stays on the interrupted M-mode stack, so it
+    // does not write over the frame of the outer trap. The top 16 bytes of the
+    // stack hold t0 while the entry reads mstatus.MPP.
+        \\ csrrw sp, mscratch, sp
+        \\ sd t0, -8(sp)
+        \\ csrr t0, mstatus
+        \\ srli t0, t0, 11
+        \\ andi t0, t0, 3
+        \\ xori t0, t0, 3
+        \\ beqz t0, 1f
+        \\ ld t0, -8(sp)
+        \\ addi sp, sp, -272
+        \\ sd t0, 40(sp)
+        \\ csrr t0, mscratch
+        \\ sd t0, 16(sp)
+        \\ addi t0, sp, 272
+        \\ csrw mscratch, t0
+        \\ j 2f
+        \\1:
+        \\ ld t0, -8(sp)
         \\ csrrw sp, mscratch, sp
         \\ addi sp, sp, -256
+        \\ sd t0, 40(sp)
+        \\ addi t0, sp, 256
+        \\ sd t0, 16(sp)
+        \\2:
         \\ sd x1,  8(sp)
         \\ sd x3,  24(sp)
         \\ sd x4,  32(sp)
-        \\ sd x5,  40(sp)
         \\ sd x6,  48(sp)
         \\ sd x7,  56(sp)
         \\ sd x8,  64(sp)
@@ -80,10 +110,6 @@ pub export fn trapVector() align(4) linksection(".text") callconv(.naked) void {
         \\ sd x29, 232(sp)
         \\ sd x30, 240(sp)
         \\ sd x31, 248(sp)
-        \\ csrr t0, mscratch
-        \\ sd t0, 16(sp)
-        \\ addi t0, sp, 256
-        \\ csrw mscratch, t0
         \\ mv a0, sp
         \\ call trapHandler
         \\ ld x1,  8(sp)
@@ -197,90 +223,145 @@ export fn trapHandler(frame: *TrapFrame) callconv(.c) void {
     reportFatal(mcause);
 }
 
+/// The trap state that an emulation needs. It is read before the first guarded
+/// access, because a fault at a guarded access traps again and changes the trap
+/// CSRs.
+const Trap = struct {
+    epc: usize,
+    tval: usize,
+    status: usize,
+
+    fn read() Trap {
+        return .{ .epc = csr.read("mepc"), .tval = csr.read("mtval"), .status = csr.read("mstatus") };
+    }
+
+    fn context(t: Trap) page_walk.Context {
+        return .{
+            .user = (t.status >> 11) & 0x3 == 0,
+            .sum = t.status & MSTATUS_SUM != 0,
+            .mxr = t.status & MSTATUS_MXR != 0,
+        };
+    }
+
+    /// Continue the trapped code at `epc`.
+    fn continueAt(t: Trap, epc: usize) void {
+        csr.write("mstatus", t.status);
+        csr.write("mepc", epc);
+    }
+};
+
+/// A fault to give to the supervisor in place of the emulated access.
+const Fault = struct { cause: usize, tval: usize };
+
+fn faultOf(access: page_walk.Access, page: bool, vaddr: usize) Fault {
+    const cause: usize = switch (access) {
+        .load => if (page) CAUSE_LOAD_PAGE else CAUSE_LOAD_ACCESS,
+        .store => if (page) CAUSE_STORE_PAGE else CAUSE_STORE_ACCESS,
+        .fetch => if (page) CAUSE_FETCH_PAGE else CAUSE_FETCH_ACCESS,
+    };
+    return .{ .cause = cause, .tval = vaddr };
+}
+
+// Page table reads through the guard, so a bad table address is an access fault.
+const GuardMemory = struct {
+    pub fn readPte(_: GuardMemory, pa: u64) ?u64 {
+        return guard.read(u64, pa);
+    }
+};
+
+const Physical = union(enum) { pa: usize, fault: Fault };
+
+/// The physical address of the supervisor virtual address `vaddr`, with the
+/// checks of the hardware page walk. An address of M-mode code is physical.
+fn translate(t: Trap, vaddr: usize, access: page_walk.Access) Physical {
+    const satp: usize = if ((t.status >> 11) & 0x3 == 0x3) 0 else csr.read("satp");
+    return switch (page_walk.walk(satp, vaddr, access, t.context(), GuardMemory{})) {
+        .pa => |pa| .{ .pa = pa },
+        .page_fault => .{ .fault = faultOf(access, true, vaddr) },
+        .access_fault => .{ .fault = faultOf(access, false, vaddr) },
+    };
+}
+
+const Fetched = union(enum) { instr: u32, fault: Fault };
+
+/// The instruction at the trapped pc. mepc is only 2-byte aligned, so it reads
+/// two halfwords, and the two can be on different pages.
+fn fetch(t: Trap) Fetched {
+    const lo = switch (readHalf(t, t.epc)) {
+        .instr => |v| v,
+        .fault => |f| return .{ .fault = f },
+    };
+    if (lo & 0x3 != 0x3) return .{ .instr = lo };
+    const hi = switch (readHalf(t, t.epc + 2)) {
+        .instr => |v| v,
+        .fault => |f| return .{ .fault = f },
+    };
+    return .{ .instr = lo | (hi << 16) };
+}
+
+fn readHalf(t: Trap, vaddr: usize) Fetched {
+    const pa = switch (translate(t, vaddr, .fetch)) {
+        .pa => |pa| pa,
+        .fault => |f| return .{ .fault = f },
+    };
+    const half = guard.read(u16, pa) orelse return .{ .fault = faultOf(.fetch, false, vaddr) };
+    return .{ .instr = half };
+}
+
 /// Serve an S/U-mode read of the `time` counter that trapped because the core
 /// omits the CSR. Returns false for any instruction that is not a `time` CSR
 /// read, so the caller redirects it to the supervisor unchanged.
 fn emulateTimeRead(frame: *TrapFrame) bool {
-    // The payload runs with paging off (Bare), so mepc is a physical address
-    // that the M-mode handler reads directly. mepc is only 2-byte aligned,
-    // because the trapped csrr can follow a compressed op. This core faults on a
-    // misaligned 4-byte load, so read the 4-byte instruction as two aligned
-    // halfwords.
-    const mepc = csr.read("mepc");
-    // mepc is the trapped context's PC, a supervisor virtual address once Linux
-    // enables paging, so translate it before the read (see emulateMisaligned).
-    const lo = @as(*const u16, @ptrFromInt(translateVaddr(mepc))).*;
-    const hi = @as(*const u16, @ptrFromInt(translateVaddr(mepc + 2))).*;
-    const instr = @as(u32, lo) | (@as(u32, hi) << 16);
+    const t = Trap.read();
+    const instr = switch (fetch(t)) {
+        .instr => |v| v,
+        .fault => |f| {
+            deliver(t, f);
+            return true;
+        },
+    };
     if (instr & 0x7f != 0x73) return false; // not the SYSTEM opcode
     const funct3 = (instr >> 12) & 0x7;
     if (funct3 == 0 or funct3 == 4) return false; // ecall/ebreak, not a CSR op
     if ((instr >> 20) & 0xfff != CSR_TIME) return false;
     const rd = (instr >> 7) & 0x1f;
     if (rd != 0) frame.x[rd] = clint.time();
-    csr.write("mepc", mepc + 4);
+    t.continueAt(t.epc + 4);
     return true;
 }
 
-/// Translate a supervisor virtual address to a physical address through the
-/// active satp. The misaligned emulator runs in M-mode with paging off, so the
-/// faulting address (a supervisor virtual address in mtval) must be walked to
-/// find the memory the trapped access meant. Returns the input unchanged when
-/// paging is off (Bare) or the walk finds no valid leaf, which keeps the old
-/// direct-physical behaviour for an identity-mapped range. Sv39 only; delta
-/// uses no wider mode.
-fn translateVaddr(vaddr: usize) usize {
-    const satp = csr.read("satp");
-    const mode = satp >> 60; // RV64 satp MODE, bits [63:60]. 0 = Bare, 8 = Sv39.
-    if (mode != 8) return vaddr;
-
-    var table = (satp & ((1 << 44) - 1)) << 12; // root table physical base
-    const vpn = [3]usize{
-        (vaddr >> 12) & 0x1ff,
-        (vaddr >> 21) & 0x1ff,
-        (vaddr >> 30) & 0x1ff,
-    };
-
-    var level: usize = 3;
-    while (level > 0) {
-        level -= 1;
-        // Page-table entries are eight bytes and eight-byte aligned, so this
-        // read is aligned and does not itself trap.
-        const pte = @as(*const u64, @ptrFromInt(table + vpn[level] * 8)).*;
-        if ((pte & 1) == 0) return vaddr; // V clear: not mapped, fall back
-        const ppn = (pte >> 10) & ((1 << 44) - 1);
-        if ((pte & 0b1010) != 0) {
-            // R or X set: a leaf. A megapage takes its low bits from the input.
-            const off_bits: u6 = @intCast(12 + 9 * level);
-            const low_mask = (@as(usize, 1) << off_bits) - 1;
-            return ((ppn << 12) & ~low_mask) | (vaddr & low_mask);
-        }
-        table = ppn << 12; // pointer to the next level
-    }
-    return vaddr; // no leaf reached: fall back
-}
+const Bytes = union(enum) { value: u64, fault: Fault };
 
 /// Read `width` bytes at a (possibly misaligned) supervisor virtual address, one
-/// aligned byte at a time, and return them zero-extended in a u64. A byte access
-/// is always aligned, and per-byte translation also covers an access that
-/// crosses a page.
-fn readMisalignedBytes(addr: usize, width: usize) u64 {
+/// aligned byte at a time. Every byte is translated before the first read, and
+/// the access can cross a page.
+fn readMisalignedBytes(t: Trap, addr: usize, width: usize, access: page_walk.Access) Bytes {
+    var pas: [8]usize = undefined;
+    for (pas[0..width], 0..) |*pa, i| pa.* = switch (translate(t, addr + i, access)) {
+        .pa => |p| p,
+        .fault => |f| return .{ .fault = f },
+    };
     var value: u64 = 0;
-    var i: usize = 0;
-    while (i < width) : (i += 1) {
-        const b = @as(*const u8, @ptrFromInt(translateVaddr(addr + i))).*;
+    for (pas[0..width], 0..) |pa, i| {
+        const b = guard.read(u8, pa) orelse return .{ .fault = faultOf(access, false, addr + i) };
         value |= @as(u64, b) << @intCast(i * 8);
     }
-    return value;
+    return .{ .value = value };
 }
 
 /// Write the low `width` bytes of `value` to a (possibly misaligned) supervisor
-/// virtual address, one aligned byte at a time.
-fn writeMisalignedBytes(addr: usize, width: usize, value: u64) void {
-    var i: usize = 0;
-    while (i < width) : (i += 1) {
-        @as(*u8, @ptrFromInt(translateVaddr(addr + i))).* = @truncate(value >> @intCast(i * 8));
+/// virtual address, one aligned byte at a time. Every byte is translated before
+/// the first write.
+fn writeMisalignedBytes(t: Trap, addr: usize, width: usize, value: u64) ?Fault {
+    var pas: [8]usize = undefined;
+    for (pas[0..width], 0..) |*pa, i| pa.* = switch (translate(t, addr + i, .store)) {
+        .pa => |p| p,
+        .fault => |f| return f,
+    };
+    for (pas[0..width], 0..) |pa, i| {
+        if (!guard.write(u8, pa, @truncate(value >> @intCast(i * 8)))) return faultOf(.store, false, addr + i);
     }
+    return null;
 }
 
 /// Sign-extend the low `width * 8` bits of `value` to 64 bits. Width 8 is a
@@ -321,25 +402,20 @@ fn amoApply(funct5: u32, old: u64, src: u64, width: usize) u64 {
 /// This handler reads or writes the data one byte at a time (a byte access is
 /// always aligned), writes the result back into the trap frame for a load, and
 /// steps mepc past the instruction. It matches how OpenSBI keeps misaligned
-/// access in M-mode and fixes it up. It returns false for an instruction it
-/// does not decode (a float access or an unknown encoding), so the caller
-/// redirects the fault to S-mode.
+/// access in M-mode and fixes it up. A page fault or an access fault of the
+/// emulated access goes to the supervisor as the hardware would give it. It
+/// returns false for an instruction it does not decode (a float access or an
+/// unknown encoding), so the caller redirects the fault to S-mode.
 fn emulateMisaligned(frame: *TrapFrame, is_store: bool) bool {
-    const mepc = csr.read("mepc");
-    // mepc is only 2-byte aligned, because a compressed op can precede the
-    // faulting instruction. The core faults on a misaligned 4-byte load, so
-    // read the instruction as two aligned halfwords. mepc is the trapped
-    // context's PC: a supervisor virtual address once Linux enables paging, so
-    // translate it like the data address (a raw M-mode pointer would read a
-    // physical address that does not exist for a high kernel VA and hang).
-    const lo = @as(*const u16, @ptrFromInt(translateVaddr(mepc))).*;
-    const compressed = (lo & 0x3) != 0x3;
-    const instr: u32 = if (compressed) blk: {
-        break :blk lo;
-    } else blk: {
-        const hi = @as(*const u16, @ptrFromInt(translateVaddr(mepc + 2))).*;
-        break :blk @as(u32, lo) | (@as(u32, hi) << 16);
+    const t = Trap.read();
+    const instr = switch (fetch(t)) {
+        .instr => |v| v,
+        .fault => |f| {
+            deliver(t, f);
+            return true;
+        },
     };
+    const compressed = (instr & 0x3) != 0x3;
 
     // An AMO (opcode 0x2f) raises the same store-misaligned cause (6) as a plain
     // store when its address is not naturally aligned, but it is a
@@ -347,7 +423,7 @@ fn emulateMisaligned(frame: *TrapFrame, is_store: bool) bool {
     // the old value, apply the operation with rs2, write the new value back, and
     // put the pre-modification value in rd (sign-extended for the .w form). LR/SC
     // cannot be emulated here (the reservation lives in the core), so hand them
-    // back to the supervisor. HW-localised 2026-08-21.
+    // back to the supervisor.
     if (!compressed and (instr & 0x7f) == 0x2f) {
         const funct3 = (instr >> 12) & 0x7;
         const amo_width: usize = switch (funct3) {
@@ -359,13 +435,21 @@ fn emulateMisaligned(frame: *TrapFrame, is_store: bool) bool {
         if (funct5 == 0x02 or funct5 == 0x03) return false; // lr / sc
         const rd = (instr >> 7) & 0x1f;
         const rs2 = (instr >> 20) & 0x1f;
-        const addr = csr.read("mtval");
-        const old = readMisalignedBytes(addr, amo_width);
+        const old = switch (readMisalignedBytes(t, t.tval, amo_width, .store)) {
+            .value => |v| v,
+            .fault => |f| {
+                deliver(t, f);
+                return true;
+            },
+        };
         // rs2 == x0 supplies zero. x0 has no frame slot, so do not read it.
         const src: u64 = if (rs2 == 0) 0 else frame.x[rs2];
-        writeMisalignedBytes(addr, amo_width, amoApply(funct5, old, src, amo_width));
+        if (writeMisalignedBytes(t, t.tval, amo_width, amoApply(funct5, old, src, amo_width))) |f| {
+            deliver(t, f);
+            return true;
+        }
         if (rd != 0) frame.x[rd] = signExtendWidth(old, amo_width);
-        csr.write("mepc", mepc + 4);
+        t.continueAt(t.epc + 4);
         return true;
     }
 
@@ -431,37 +515,26 @@ fn emulateMisaligned(frame: *TrapFrame, is_store: bool) bool {
         }
     }
 
-    const addr = csr.read("mtval");
-
     if (!is_store) {
-        var value: u64 = 0;
-        var i: usize = 0;
-        while (i < width) : (i += 1) {
-            // The faulting address is a supervisor virtual address. Weir runs in
-            // M-mode with paging off, so translate each byte through the active
-            // satp; a plain pointer would read the wrong physical location (for
-            // an ioremap/vmalloc range it targets memory that does not exist and
-            // the bus never acknowledges). Byte access is always aligned, and
-            // per-byte translation also covers an access that crosses a page.
-            const b = @as(*const u8, @ptrFromInt(translateVaddr(addr + i))).*;
-            value |= @as(u64, b) << @intCast(i * 8);
-        }
-        if (signed and width < 8) {
-            const shift: u6 = @intCast((8 - width) * 8);
-            value = @bitCast(@as(i64, @bitCast(value << shift)) >> shift);
-        }
+        const raw = switch (readMisalignedBytes(t, t.tval, width, .load)) {
+            .value => |v| v,
+            .fault => |f| {
+                deliver(t, f);
+                return true;
+            },
+        };
         // A load into x0 is discarded. x0 has no frame slot.
-        if (reg != 0) frame.x[reg] = value;
+        if (reg != 0) frame.x[reg] = if (signed) signExtendWidth(raw, width) else raw;
     } else {
         // rs2 == x0 stores zero. x0 has no frame slot, so do not read it.
         const value: u64 = if (reg == 0) 0 else frame.x[reg];
-        var i: usize = 0;
-        while (i < width) : (i += 1) {
-            @as(*u8, @ptrFromInt(translateVaddr(addr + i))).* = @truncate(value >> @intCast(i * 8));
+        if (writeMisalignedBytes(t, t.tval, width, value)) |f| {
+            deliver(t, f);
+            return true;
         }
     }
 
-    csr.write("mepc", mepc + if (compressed) @as(usize, 2) else 4);
+    t.continueAt(t.epc + if (compressed) @as(usize, 2) else 4);
     return true;
 }
 
@@ -469,17 +542,30 @@ fn emulateMisaligned(frame: *TrapFrame, is_store: bool) bool {
 /// supervisor's own handler then services illegal instructions that Weir does
 /// not emulate, exactly as it would with medeleg's illegal-instruction bit set.
 fn redirectToSupervisor() void {
+    redirect(csr.read("mcause"), csr.read("mepc"), csr.read("mtval"), csr.read("mstatus"));
+}
+
+/// Give `f` to the supervisor in place of the trapped access. A fault of M-mode
+/// code is a firmware bug, so it stops the hart.
+fn deliver(t: Trap, f: Fault) void {
+    if ((t.status >> 11) & 0x3 == 0x3) reportFatal(f.cause);
+    redirect(f.cause, t.epc, f.tval, t.status);
+}
+
+/// Enter the supervisor trap handler with `cause`, `epc` and `tval`. `status` is
+/// mstatus of the trap, so the trailing mret drops into S-mode.
+fn redirect(cause: usize, epc: usize, tval: usize, status: usize) void {
     const SR_SIE: usize = 1 << 1;
     const SR_SPIE: usize = 1 << 5;
     const SR_SPP: usize = 1 << 8;
     const MPP_MASK: usize = 0x3 << 11;
     const MPP_S: usize = 0x1 << 11;
 
-    csr.write("scause", csr.read("mcause"));
-    csr.write("sepc", csr.read("mepc"));
-    csr.write("stval", csr.read("mtval"));
+    csr.write("scause", cause);
+    csr.write("sepc", epc);
+    csr.write("stval", tval);
 
-    var ms = csr.read("mstatus");
+    var ms = status;
     const sie_set = (ms & SR_SIE) != 0;
     const from_supervisor = ((ms & MPP_MASK) >> 11) == 1;
     ms &= ~(SR_SPIE | SR_SIE | SR_SPP | MPP_MASK);

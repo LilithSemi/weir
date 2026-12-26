@@ -1,6 +1,7 @@
 //! MMIO access that recovers from an access fault. The M-mode trap handler
 //! moves a fault at a stub access to the shared fail path, which returns 0.
-//! M-mode callers must not use it in a trap handler, because the trap vector swaps sp with mscratch.
+//! A fault in an M-mode trap handler stays on the stack of that handler, so a
+//! handler can use it too.
 
 const builtin = @import("builtin");
 

@@ -46,7 +46,10 @@ Common `mcause` codes:
 | 7 | store or AMO access fault |
 
 A misaligned load or store is a common cross-target bug. QEMU emulates the
-access, but the SoC traps it, so it appears only on hardware.
+access, but the SoC traps it, so it appears only on hardware. Weir emulates a
+misaligned access from S-mode or U-mode. When the address does not translate
+or its memory faults, Weir gives the supervisor the page fault or access fault
+that the hardware would give, with stval set to the address.
 
 ## FSBL progress
 

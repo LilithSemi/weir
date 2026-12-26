@@ -1,0 +1,10 @@
+# Misaligned AMOs from S-mode with Sv39 on. Weir emulates the good one and
+# gives the bad ones to S-mode as the hardware would.
+timeout 60
+expect [boot] Image: starting the kernel in S-mode
+expect fault: good amo old 0 new 11223344 cause 0
+expect fault: non-canonical cause 15 stval 2543c23fd843812
+expect fault: unmapped cause 15 stval 40000002
+expect fault: no device cause 7 stval c0000002
+expect fault: done
+exited
