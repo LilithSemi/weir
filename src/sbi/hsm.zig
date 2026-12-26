@@ -97,6 +97,7 @@ pub fn wait(hartid: usize) noreturn {
             const addr = harts[hartid].start_addr;
             const arg = harts[hartid].opaque_arg;
             @atomicStore(u32, &harts[hartid].state, STARTED, .release);
+            mode.clearSupervisorState();
             mode.enterSupervisor(addr, hartid, arg);
         }
     }
