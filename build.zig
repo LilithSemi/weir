@@ -548,6 +548,15 @@ pub fn build(b: *std.Build) void {
     dt_reg_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dt_reg_test_mod })).step);
 
+    // src/boot/fdt_edit.zig builds its test trees with dtree.Builder.
+    const fdt_edit_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/boot/fdt_edit.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    fdt_edit_test_mod.addImport("conduit", conduit_host);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fdt_edit_test_mod })).step);
+
     // src/flash_dt.zig reads the flash ports and partitions from a tree. Its
     // tests build their trees with dtree.Builder, so no fixture file exists.
     const flash_dt_test_mod = b.createModule(.{
