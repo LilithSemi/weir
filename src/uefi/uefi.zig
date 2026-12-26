@@ -799,6 +799,13 @@ fn setWatchdogTimer(
     return ok;
 }
 
+/// Stops the boot devices before an OS takes the machine. ExitBootServices
+/// calls it, and so does a kernel that boots with no EFI tables.
+pub fn stopBootDevices() void {
+    display.stop();
+    pci.exitBootServices();
+}
+
 fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     tr("exitBootServices");
     _ = image;
@@ -806,8 +813,7 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
     if (map_key != pages.generation) return @backingInt(Status.invalid_parameter);
     // The application takes over the machine. Only the variable services stay.
     // A second call does the same work again, so a retry is safe.
-    display.stop();
-    pci.exitBootServices();
+    stopBootDevices();
     _ = weir_exit_boot_services();
     rt.seal();
     // From here the first image cannot go back to the boot manager.
@@ -1461,15 +1467,9 @@ pub fn reset() void {
     in_timer_notify = false;
 }
 
-/// Build the EFI System Table and return its address (passed to the app in a1).
-/// `dtb`/`hartid` are published to the OS (config table + RISC-V boot protocol).
-/// `image_base`/`image_size` describe the loaded app for LoadedImage.
-pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) usize {
-    dtb_addr = dtb;
-    boot_hartid = hartid;
-    image_handle = handledb.create();
-    loaded_images.reset();
-
+/// Sets up the page pool above a first image at [image_base, image_base +
+/// image_size). The initrd and the netboot disk stay out of it.
+fn initPages(image_base: usize, image_size: usize) void {
     // Size the memory map to the RAM that the FSBL found, or the SoC tree size,
     // clamped above our page pool so a large kernel + initrd has room.
     page_pool_base = poolBase(image_base + image_size);
@@ -1504,6 +1504,17 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         const e = std.mem.alignForward(usize, r.base + r.len, 4096);
         if (poolPart(s, e)) |p| _ = pages.allocAt(p.start, p.end - p.start, boot_data_tag);
     }
+}
+
+/// Build the EFI System Table and return its address (passed to the app in a1).
+/// `dtb`/`hartid` are published to the OS (config table + RISC-V boot protocol).
+/// `image_base`/`image_size` describe the loaded app for LoadedImage.
+pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) usize {
+    dtb_addr = dtb;
+    boot_hartid = hartid;
+    image_handle = handledb.create();
+    loaded_images.reset();
+    initPages(image_base, image_size);
     display.setup(&pages, &pool);
 
     // Simple Text Output: real output, the rest succeed as no-ops.
