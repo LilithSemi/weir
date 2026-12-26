@@ -575,6 +575,15 @@ pub fn build(b: *std.Build) void {
     dt_reg_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dt_reg_test_mod })).step);
 
+    // src/aia_dt.zig reads the AIA nodes from a tree and builds its test trees with dtree.Builder.
+    const aia_dt_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/aia_dt.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    aia_dt_test_mod.addImport("conduit", conduit_host);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = aia_dt_test_mod })).step);
+
     // src/boot/fdt_edit.zig builds its test trees with dtree.Builder.
     const fdt_edit_test_mod = b.createModule(.{
         .root_source_file = b.path("src/boot/fdt_edit.zig"),
