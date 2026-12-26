@@ -18,8 +18,12 @@ const token_nop: u32 = 4;
 const token_tree_end: u32 = 9;
 
 /// The most bytes that `edit` adds to a tree, with the bootargs text not
-/// counted. It holds for at most 8 reserve nodes with names of at most 16 bytes.
-pub const growth_max = 1024;
+/// counted. It holds for at most 8 reserve nodes with names of at most 16 bytes,
+/// and at most `disable_max` disabled nodes.
+pub const growth_max = 1024 + disable_max * 24 + 8;
+
+/// The most paths in `Edits.disable`.
+pub const disable_max = 8;
 
 pub const Error = error{
     /// The source is not a version 17 flattened device tree.
@@ -42,6 +46,8 @@ pub const Edits = struct {
     /// Sets bootargs in /chosen. The text has no NUL, `edit` adds it.
     bootargs: ?[]const u8 = null,
     reserve: []const Reserve = &.{},
+    /// Full paths of nodes that get `status = "disabled"`. The root is "".
+    disable: []const []const u8 = &.{},
 };
 
 // The property names that `edit` writes. The first three are the /chosen
@@ -55,6 +61,7 @@ const names = [_][]const u8{
     "ranges",
     "reg",
     "no-map",
+    "status",
 };
 const name_initrd_start = 0;
 const name_bootargs = 2;
@@ -63,9 +70,11 @@ const name_size_cells = 4;
 const name_ranges = 5;
 const name_reg = 6;
 const name_no_map = 7;
+const name_status = 8;
 
 /// Writes `src` with `edits` into `dst` and gives the new tree, a part of `dst`.
 pub fn edit(src: []const u8, edits: Edits, dst: []u8) Error![]u8 {
+    if (edits.disable.len > disable_max) return error.NoRoom;
     if (try be32(src, 0) != magic) return error.BadTree;
     const total = try be32(src, 4);
     const off_struct = try be32(src, 8);
@@ -159,6 +168,15 @@ const Walk = struct {
     seen_root: bool = false,
     root_cells: [2]u32 = .{ 2, 1 },
     reserved_cells: [2]u32 = .{ 2, 1 },
+    path: [256]u8 = undefined,
+    /// Past `path.len` when the path of the node does not fit.
+    path_len: usize = 0,
+    /// The path length before each open node, by depth.
+    path_lens: [32]usize = undefined,
+    /// Bit n set: the node at depth n gets status = "disabled" and has not got it yet.
+    pending: u32 = 0,
+    /// Bit n set: the node at depth n is disabled, so its status property is dropped.
+    disabling: u32 = 0,
 
     fn run(w: *Walk, structure: []const u8, strings: []const u8) Error!void {
         var pos: usize = 0;
@@ -198,9 +216,39 @@ const Walk = struct {
         }
         // The properties of a node come before its children.
         if (w.depth == 2 and w.node == .chosen) try w.chosenRest();
+        try w.flushStatus();
+        if (w.depth + 1 >= w.path_lens.len) return error.BadTree;
         w.depth += 1;
+        w.pushPath(name);
         if (w.depth == 2) w.node = w.classify(name);
         try w.out.begin(name);
+    }
+
+    fn pushPath(w: *Walk, name: []const u8) void {
+        w.path_lens[w.depth] = w.path_len;
+        if (name.len != 0) {
+            if (w.path_len + 1 + name.len > w.path.len) {
+                w.path_len = w.path.len + 1;
+            } else {
+                w.path[w.path_len] = '/';
+                @memcpy(w.path[w.path_len + 1 ..][0..name.len], name);
+                w.path_len += 1 + name.len;
+            }
+        }
+        if (w.path_len > w.path.len) return;
+        for (w.edits.disable) |full| {
+            if (!std.mem.eql(u8, w.path[0..w.path_len], full)) continue;
+            const bit = @as(u32, 1) << @intCast(w.depth);
+            w.pending |= bit;
+            w.disabling |= bit;
+        }
+    }
+
+    fn flushStatus(w: *Walk) Error!void {
+        const bit = @as(u32, 1) << @intCast(w.depth);
+        if (w.pending & bit == 0) return;
+        w.pending &= ~bit;
+        try w.out.propString(w.offsets[name_status], "disabled");
     }
 
     fn classify(w: *Walk, name: []const u8) Node {
@@ -218,10 +266,13 @@ const Walk = struct {
 
     fn leave(w: *Walk) Error!void {
         if (w.depth == 0) return error.BadTree;
+        try w.flushStatus();
         if (w.depth == 2 and w.node == .chosen) try w.chosenRest();
         if (w.depth == 2 and w.node == .reserved) try w.reserveNodes(w.reserved_cells);
         if (w.depth == 1) try w.addMissing();
         try w.out.int(token_end);
+        w.disabling &= ~(@as(u32, 1) << @intCast(w.depth));
+        w.path_len = w.path_lens[w.depth];
         w.depth -= 1;
         if (w.depth == 1) w.node = .other;
     }
@@ -247,6 +298,8 @@ const Walk = struct {
 
     fn property(w: *Walk, name: []const u8, name_at: u32, value: []const u8) Error!void {
         if (w.depth == 0) return error.BadTree;
+        const bit = @as(u32, 1) << @intCast(w.depth);
+        if (w.disabling & bit != 0 and std.mem.eql(u8, name, "status")) return;
         if (w.depth == 1) try readCells(&w.root_cells, name, value);
         if (w.depth == 2 and w.node == .reserved) try readCells(&w.reserved_cells, name, value);
         if (w.depth == 2 and w.node == .chosen) {
@@ -671,4 +724,76 @@ test "a string table that does not end with a NUL gives BadTree" {
     bad[off + size - 1] = 'x';
     var buf: [4096]u8 align(8) = undefined;
     try testing.expectError(error.BadTree, edit(bad, test_edits, &buf));
+}
+
+test "a disabled node gets status disabled" {
+    const src = try sample(.{});
+    defer testing.allocator.free(src);
+    var dst: [4096]u8 align(8) = undefined;
+    const out = try edit(src, .{ .disable = &.{"/cpus"} }, &dst);
+    const rd = try dtree.Reader.initBuffer(out);
+    try testing.expectEqualStrings("disabled\x00", try rd.find(&.{ "", "cpus", "status" }));
+    try testing.expectEqual(@as(u32, 1), try rd.findAs(u32, &.{ "", "cpus", "#address-cells" }));
+}
+
+test "a status that the node has is replaced" {
+    var b = dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.beginNode("soc");
+    try b.beginNode("intc@24000000");
+    try b.propString("status", "okay");
+    try b.propString("compatible", "riscv,imsics");
+    try b.beginNode("child");
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const src = try b.finish();
+    defer testing.allocator.free(src);
+    var dst: [4096]u8 align(8) = undefined;
+    const out = try edit(src, .{ .disable = &.{"/soc/intc@24000000"} }, &dst);
+    const rd = try dtree.Reader.initBuffer(out);
+    try testing.expectEqualStrings("disabled\x00", try rd.find(&.{ "", "soc", "intc@24000000", "status" }));
+    var count: usize = 0;
+    var it = rd.nodeIterator();
+    while (try it.next()) |node| switch (node) {
+        .prop => |p| if (std.mem.eql(u8, p.name, "status")) {
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "a disable path that the tree does not have changes nothing" {
+    const src = try sample(.{});
+    defer testing.allocator.free(src);
+    var dst: [4096]u8 align(8) = undefined;
+    const out = try edit(src, .{ .disable = &.{"/soc/none@0"} }, &dst);
+    var plain: [4096]u8 align(8) = undefined;
+    const want = try edit(src, .{}, &plain);
+    try testing.expectEqualSlices(u8, want, out);
+}
+
+test "disable works with the chosen and reserve edits" {
+    const src = try sample(.{ .chosen = true });
+    defer testing.allocator.free(src);
+    var dst: [4096]u8 align(8) = undefined;
+    var e = test_edits;
+    e.disable = &.{"/cpus"};
+    const out = try edit(src, e, &dst);
+    const rd = try dtree.Reader.initBuffer(out);
+    try testing.expectEqualStrings("disabled\x00", try rd.find(&.{ "", "cpus", "status" }));
+    try testing.expectEqualStrings("console=hvc0\x00", try rd.find(&.{ "", "chosen", "bootargs" }));
+    try testing.expect(out.len <= src.len + growth_max + test_edits.bootargs.?.len + 1);
+}
+
+test "more than disable_max paths gives NoRoom" {
+    const src = try sample(.{});
+    defer testing.allocator.free(src);
+    var dst: [4096]u8 align(8) = undefined;
+    var paths: [disable_max + 1][]const u8 = undefined;
+    @memset(&paths, "/cpus");
+    try testing.expectError(error.NoRoom, edit(src, .{ .disable = &paths }, &dst));
 }
