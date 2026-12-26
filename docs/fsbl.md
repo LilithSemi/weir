@@ -24,7 +24,8 @@ The code lives in `src/fsbl/`.
 
 1. **Reset.** `_start` points `mtvec` at the FSBL trap handler, sets the global
    and stack pointers, then tail-calls `fsblMain`. Only the boot hart runs the
-   FSBL. The other harts wait for the main firmware's HSM.
+   FSBL. The other harts touch no memory. They wait with `wfi` for a CLINT
+   software interrupt from the boot hart.
 2. **XIP setup.** The FSBL runs in place from read-only flash, so its writable
    globals do not exist yet. `fsblMain` copies the initialized `.data` from its
    flash load image into the DRAM window, then zeroes `.bss`.
@@ -37,6 +38,9 @@ The code lives in `src/fsbl/`.
    root of the measured-boot chain.
 7. **Jump.** It enters the main firmware at the DRAM base with the hart ID and
    the device-tree pointer, exactly as the platform would enter Weir directly.
+   Before the jump it sends a software interrupt to each other hart in the
+   tree. Each one clears it, runs `fence.i` and enters main Weir the same way,
+   where it waits in HSM.
 
 ## Memory bring-up
 

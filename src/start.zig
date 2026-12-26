@@ -22,7 +22,9 @@ extern var __bss_end: u8;
 var mtrap_stacks: [mem.boot_stack_count][16 * 1024]u8 align(16) = undefined;
 
 // The boot hart publishes this after it clears .bss and the hart table is ready.
-var global_ready: u32 = 0;
+// It is in .data, so a secondary that comes in before the .bss clear reads the
+// 0 of the loaded image and not old DRAM.
+var global_ready: u32 linksection(".data") = 0;
 
 // _start is the ELF entry symbol the linker script and the CPU reset vector
 // need by that exact name.

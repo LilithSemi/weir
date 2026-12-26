@@ -67,7 +67,19 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
     handoff.publish(cfg.dram_base, cfg.dram_size, cfg.hart_count, ram_size, pcr0);
 
     con.writeAll("[fsbl] jumping to main firmware in DRAM\n") catch {};
+    releaseHarts(hartid);
     jumpToMain(hartid, dtb);
+}
+
+/// Send a software interrupt to each other hart. The interrupt lets the hart
+/// out of the wait in start.zig, and it then jumps to main Weir.
+fn releaseHarts(self: usize) void {
+    // The other harts must see the main image before they run it.
+    asm volatile ("fence rw, rw" ::: .{ .memory = true });
+    for (cfg.harts) |id| {
+        if (id == self) continue;
+        @as(*volatile u32, @ptrFromInt(cfg.clint_base + 4 * id)).* = 1;
+    }
 }
 
 /// Enter the main firmware at dram_base with a0=hartid, a1=dtb, exactly as the

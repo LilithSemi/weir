@@ -5,7 +5,9 @@
 //! flash), brings up the DDR controller, copies main Weir into DRAM, and jumps
 //! to it.
 
+const std = @import("std");
 const main = @import("main.zig");
+const cfg = @import("config.zig");
 
 comptime {
     _ = @import("trap.zig");
@@ -24,29 +26,46 @@ extern var _data_end: u8;
 // zippy:ignore naming_convention
 export fn _start() linksection(".text.boot") callconv(.naked) noreturn {
     // Set mtvec first, so a fault prints on the UART and does not go back to
-    // the mask ROM.
-    asm volatile (
-        \\ .option push
-        \\ .option norelax
-        \\ la t0, fsblTrapEntry
-        \\ csrw mtvec, t0
-        \\ .option pop
-        \\ csrw mie, zero
-        \\ csrw mip, zero
-        \\ .option push
-        \\ .option norelax
-        \\ la gp, __global_pointer$
-        \\ .option pop
-        \\ la sp, _stack_top
-        \\ tail fsblMain
-    );
+    // the mask ROM. Only hart 0 runs the FSBL. The other harts wait for its
+    // software interrupt, then enter main Weir with a0 = hartid and a1 = dtb.
+    // They touch no memory before that.
+    asm volatile (std.fmt.comptimePrint(
+            \\ .option push
+            \\ .option norelax
+            \\ la t0, fsblTrapEntry
+            \\ csrw mtvec, t0
+            \\ .option pop
+            \\ csrw mie, zero
+            \\ csrw mip, zero
+            \\ csrr a0, mhartid
+            \\ bnez a0, 2f
+            \\ .option push
+            \\ .option norelax
+            \\ la gp, __global_pointer$
+            \\ .option pop
+            \\ la sp, _stack_top
+            \\ tail fsblMain
+            \\2:
+            \\ li t0, {d}
+            \\ csrw mie, t0
+            \\3:
+            \\ wfi
+            \\ csrr t0, mip
+            \\ andi t0, t0, {d}
+            \\ beqz t0, 3b
+            \\ li t0, {d}
+            \\ slli t1, a0, 2
+            \\ add t0, t0, t1
+            \\ sw zero, 0(t0)
+            \\ fence.i
+            \\ li t0, {d}
+            \\ jr t0
+        , .{ mip_msip, mip_msip, cfg.clint_base, cfg.dram_base }));
 }
 
-export fn fsblMain(hartid: usize, dtb: usize) callconv(.c) noreturn {
-    // Only the boot hart runs the FSBL. The other harts wait for the main
-    // firmware HSM.
-    if (hartid != 0) while (true) asm volatile ("wfi");
+const mip_msip = 1 << 3;
 
+export fn fsblMain(hartid: usize, dtb: usize) callconv(.c) noreturn {
     // XIP: copy initialized .data from its flash load image (_data_lma) into the
     // DRAM window (_data_vma.._data_end) before any global is read. The FSBL
     // executes in place from read-only flash, so its writable state (e.g. the

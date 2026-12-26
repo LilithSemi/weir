@@ -35,6 +35,9 @@ pub const framebuffer = soc.framebuffer;
 /// The hart count from the device tree. It selects the handoff page.
 pub const hart_count: usize = soc.hart_count;
 
+/// Every hart id in the tree. The FSBL starts all but hart 0 in main Weir.
+pub const harts: []const u64 = soc.harts;
+
 /// The compatible ids of the memory controller. ddr.zig gets the memory type
 /// from them.
 pub const sdram_ids: []const []const u8 = soc.sdram_ids;
