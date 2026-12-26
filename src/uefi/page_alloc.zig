@@ -3,8 +3,9 @@
 //! The extent allocator keeps a fixed table of free extents in address order.
 //! The tagged allocator adds a table that labels the allocated extents with a
 //! memory type and an owner. Neither reads or writes the memory it manages. The
-//! pool puts a header in front of each block. All have no platform imports, so
-//! their tests run on the host.
+//! pool puts a header in front of each block, and a pool chunk keeps its free
+//! list in its free blocks. All have no platform imports, so their tests run on
+//! the host.
 
 const std = @import("std");
 
@@ -420,14 +421,102 @@ pub const PageAllocator = TaggedAllocator(64, 64, page_size);
 /// block, header included.
 pub const PoolHeader = extern struct { size: u64, magic: u64 };
 pub const pool_magic: u64 = 0x4c4f_4f50_5249_4557;
-/// Small pool blocks round up to this size, so they free into few extents.
+/// Small pool blocks round up to this size, so a free block can hold a list node.
 pub const pool_granule = 64;
 /// A pool request of this size or more, with its header, takes whole pages.
 pub const large_block = 32 * 1024;
 pub const chunk_size = 64 * 1024;
 pub const max_chunks = 16;
 
-const ChunkAllocator = ExtentAllocator(32, pool_granule);
+/// The free space of one pool chunk as a list of holes in address order. Each
+/// hole keeps its node in its own memory, so the number of holes has no limit.
+/// The node sits after the pool header, so a freed block keeps its zero magic.
+const Chunk = struct {
+    const Node = extern struct { next: usize, size: usize };
+    const node_offset = @sizeOf(PoolHeader);
+
+    base: usize,
+    end: usize,
+    /// The lowest hole, or 0 when the chunk is full.
+    head: usize,
+    free_bytes: usize,
+
+    fn init(base: usize, end: usize) Chunk {
+        node(base).* = .{ .next = 0, .size = end - base };
+        return .{ .base = base, .end = end, .head = base, .free_bytes = end - base };
+    }
+
+    fn node(addr: usize) *Node {
+        return @ptrFromInt(addr + node_offset);
+    }
+
+    fn link(self: *Chunk, prev: usize, next: usize) void {
+        if (prev == 0) self.head = next else node(prev).next = next;
+    }
+
+    /// First fit from the lowest address, carved from the front of the hole.
+    fn alloc(self: *Chunk, size: usize) ?usize {
+        if (size == 0 or size % pool_granule != 0) return null;
+        var prev: usize = 0;
+        var cur = self.head;
+        while (cur != 0) : ({
+            prev = cur;
+            cur = node(cur).next;
+        }) {
+            const n = node(cur).*;
+            if (n.size < size) continue;
+            if (n.size == size) {
+                self.link(prev, n.next);
+            } else {
+                node(cur + size).* = .{ .next = n.next, .size = n.size - size };
+                self.link(prev, cur + size);
+            }
+            self.free_bytes -= size;
+            return cur;
+        }
+        return null;
+    }
+
+    /// Return [addr, addr + size) and merge it with the holes next to it. False,
+    /// with no change, for a range outside the chunk, not on the granule, or
+    /// that overlaps a hole.
+    fn free(self: *Chunk, addr: usize, size: usize) bool {
+        if (size == 0 or size % pool_granule != 0 or addr % pool_granule != 0) return false;
+        const block_end = std.math.add(usize, addr, size) catch return false;
+        if (addr < self.base or block_end > self.end) return false;
+
+        var prev: usize = 0;
+        var next = self.head;
+        while (next != 0 and next < addr) {
+            prev = next;
+            next = node(next).next;
+        }
+        if (prev != 0 and prev + node(prev).size > addr) return false;
+        if (next != 0 and next < block_end) return false;
+
+        const merge_low = prev != 0 and prev + node(prev).size == addr;
+        const merge_high = next != 0 and next == block_end;
+        if (merge_low and merge_high) {
+            const n = node(next).*;
+            node(prev).* = .{ .next = n.next, .size = node(prev).size + size + n.size };
+        } else if (merge_low) {
+            node(prev).size += size;
+        } else if (merge_high) {
+            const n = node(next).*;
+            node(addr).* = .{ .next = n.next, .size = size + n.size };
+            self.link(prev, addr);
+        } else {
+            node(addr).* = .{ .next = next, .size = size };
+            self.link(prev, addr);
+        }
+        self.free_bytes += size;
+        return true;
+    }
+
+    fn freeBytes(self: *const Chunk) usize {
+        return self.free_bytes;
+    }
+};
 
 comptime {
     if (@sizeOf(PoolHeader) != 16) @compileError("the pool header must keep the data 16 byte aligned");
@@ -437,11 +526,11 @@ const chunk_tag: Tag = .{ .kind = .loader_data, .owner = .pool };
 
 /// AllocatePool and FreePool on top of a page allocator. A small block of
 /// loader data or boot services memory comes from a chunk of pages with its
-/// own extent allocator. A large block, a block of another kind, or a small one
+/// own free list. A large block, a block of another kind, or a small one
 /// when the chunk table is full, takes whole pages with the kind as its tag.
 pub const Pool = struct {
     pages: *PageAllocator,
-    chunks: [max_chunks]ChunkAllocator,
+    chunks: [max_chunks]Chunk,
     in_use: [max_chunks]bool,
 
     pub fn init(pages: *PageAllocator) Pool {
@@ -472,14 +561,14 @@ pub const Pool = struct {
         const size = std.mem.alignForward(usize, total, pool_granule);
         for (&self.chunks, self.in_use) |*c, used| {
             if (!used) continue;
-            if (c.alloc(size, pool_granule, std.math.maxInt(usize))) |start| return .{ .start = start, .end = start + size };
+            if (c.alloc(size)) |start| return .{ .start = start, .end = start + size };
         }
         for (&self.chunks, &self.in_use) |*c, *used| {
             if (used.*) continue;
             const base = self.pages.alloc(chunk_size, page_size, std.math.maxInt(usize), chunk_tag) orelse return null;
             c.* = .init(base, base + chunk_size);
             used.* = true;
-            const start = c.alloc(size, pool_granule, std.math.maxInt(usize)).?;
+            const start = c.alloc(size).?;
             return .{ .start = start, .end = start + size };
         }
         return self.allocPages(total, kind);
@@ -1448,4 +1537,77 @@ test "a chunk that the page allocator cannot take back stays in use" {
     try testing.expectEqual(data_pool, pages.tagAt(a).?);
     // The chunk still serves blocks.
     try testing.expectEqual(@as(?usize, a), pool.alloc(100, .loader_data));
+}
+
+test "a chunk takes any number of holes and then returns its pages" {
+    var pages = testPages();
+    var pool = Pool.init(&pages);
+    var blocks: [200]usize = undefined;
+    for (&blocks) |*b| b.* = pool.alloc(48, .loader_data).?;
+    try testing.expectEqual(@as(usize, 1), pool.chunkCount());
+    var i: usize = 0;
+    while (i < blocks.len) : (i += 2) try testing.expect(pool.free(blocks[i]));
+    i = 1;
+    while (i < blocks.len) : (i += 2) try testing.expect(pool.free(blocks[i]));
+    try testing.expectEqual(@as(usize, 0), pool.chunkCount());
+    try expectExtents(&pages, &.{.{ .start = pages.base, .end = pages.end }});
+}
+
+fn holeCount(c: *const Chunk) usize {
+    var n: usize = 0;
+    var cur = c.head;
+    while (cur != 0) : (cur = Chunk.node(cur).next) n += 1;
+    return n;
+}
+
+test "a free merges with the holes before and after it" {
+    var pages = testPages();
+    var pool = Pool.init(&pages);
+    const a = pool.alloc(48, .loader_data).?;
+    const b = pool.alloc(48, .loader_data).?;
+    const c = pool.alloc(48, .loader_data).?;
+    _ = pool.alloc(48, .loader_data).?;
+    try testing.expectEqual(@as(usize, 1), holeCount(&pool.chunks[0]));
+    try testing.expect(pool.free(a));
+    try testing.expect(pool.free(c));
+    try testing.expectEqual(@as(usize, 3), holeCount(&pool.chunks[0]));
+    try testing.expect(pool.free(b));
+    try testing.expectEqual(@as(usize, 2), holeCount(&pool.chunks[0]));
+    try testing.expectEqual(@as(usize, a - 16), pool.chunks[0].head);
+    try testing.expectEqual(@as(usize, 192), Chunk.node(pool.chunks[0].head).size);
+    try testing.expectEqual(chunk_size - 64, pool.chunks[0].freeBytes());
+}
+
+test "a small block takes the lowest hole that fits" {
+    var pages = testPages();
+    var pool = Pool.init(&pages);
+    const a = pool.alloc(48, .loader_data).?;
+    _ = pool.alloc(48, .loader_data).?;
+    const b = pool.alloc(200, .loader_data).?;
+    _ = pool.alloc(48, .loader_data).?;
+    try testing.expect(pool.free(a));
+    try testing.expect(pool.free(b));
+    try testing.expectEqual(@as(?usize, b), pool.alloc(100, .loader_data));
+    try testing.expectEqual(@as(?usize, a), pool.alloc(48, .loader_data));
+    const c = pool.alloc(48, .loader_data).?;
+    try testing.expectEqual(b + 128, c);
+}
+
+test "a double free in a chunk with many holes is rejected" {
+    var pages = testPages();
+    var pool = Pool.init(&pages);
+    var blocks: [80]usize = undefined;
+    for (&blocks) |*b| b.* = pool.alloc(48, .loader_data).?;
+    var i: usize = 0;
+    while (i < blocks.len) : (i += 2) try testing.expect(pool.free(blocks[i]));
+    const free_before = pool.chunks[0].freeBytes();
+    try testing.expect(!pool.free(blocks[40]));
+    headerOf(blocks[40]).* = .{ .size = 64, .magic = pool_magic };
+    try testing.expect(!pool.free(blocks[40]));
+    headerOf(blocks[39]).size = 128;
+    try testing.expect(!pool.free(blocks[39]));
+    headerOf(blocks[41]).size = 128;
+    try testing.expect(!pool.free(blocks[41]));
+    try testing.expectEqual(free_before, pool.chunks[0].freeBytes());
+    try testing.expectEqual(@as(usize, 41), holeCount(&pool.chunks[0]));
 }
