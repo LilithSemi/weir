@@ -566,3 +566,13 @@ pub fn fileSize(path: []const u8) ?u32 {
 pub fn readFile(path: []const u8, buf: []u8) ?usize {
     return readFileImpl(&state, path, buf);
 }
+
+/// Read the first `buf.len` bytes of the file at `path` on the mounted volume,
+/// or the whole file when it is shorter. Returns the bytes read, or null when
+/// the file is not there or the read fails.
+pub fn readHead(path: []const u8, buf: []u8) ?usize {
+    const f = resolve(&state, path) orelse return null;
+    const result = readRegionImpl(f.cluster, f.size, 0, buf);
+    if (result.io_error) return null;
+    return result.bytes;
+}

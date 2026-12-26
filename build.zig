@@ -697,9 +697,51 @@ pub fn build(b: *std.Build) void {
     });
     const pci_esp_img = pci_esp_disk.addOutputFileArg("pci_esp.img");
     pci_esp_disk.addFileArg(argtest_efi);
+    // image.script and image_efi.script: a test kernel in the Linux riscv
+    // Image format on an ESP, alone and with BOOTRISCV64.EFI.
+    const image_kernel = b.addExecutable(.{
+        .name = "image_kernel",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/qemu/image_kernel.zig"),
+            .target = target,
+            .optimize = .ReleaseSmall,
+            .code_model = .medium,
+            .imports = &.{.{
+                .name = "dtree",
+                .module = b.dependency("dtree", .{ .target = target, .optimize = .ReleaseSmall }).module("dtree"),
+            }},
+        }),
+    });
+    image_kernel.entry = .{ .symbol_name = "_start" };
+    image_kernel.setLinkerScript(b.path("test/qemu/image_kernel.ld"));
+    const image_bin = image_kernel.addObjCopy(.{ .format = .binary }).getOutput();
+    const image_esp_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v IMAGEESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/Image && mcopy -i \"$0@@1M\" \"$2\" ::/EFI/BOOT/initrd && " ++
+            "mcopy -i \"$0@@1M\" \"$3\" ::/EFI/BOOT/cmdline",
+    });
+    const image_esp_img = image_esp_disk.addOutputFileArg("image_esp.img");
+    image_esp_disk.addFileArg(image_bin);
+    image_esp_disk.addFileArg(b.path("test/qemu/image_initrd.txt"));
+    image_esp_disk.addFileArg(b.path("test/qemu/image_cmdline.txt"));
+    const image_efi_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v IMAGEEFI :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/BOOTRISCV64.EFI && mcopy -i \"$0@@1M\" \"$2\" ::/EFI/BOOT/Image",
+    });
+    const image_efi_img = image_efi_disk.addOutputFileArg("image_efi.img");
+    image_efi_disk.addFileArg(argtest_efi);
+    image_efi_disk.addFileArg(image_bin);
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
+        .{ .name = "image.script", .image = image_esp_img },
+        .{ .name = "image_efi.script", .image = image_efi_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
@@ -788,7 +830,7 @@ pub fn build(b: *std.Build) void {
                 run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
-            if (std.mem.eql(u8, name, "gpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
+            if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "image.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
             if (std.mem.eql(u8, name, "pcigpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-pci" });
             if (std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) {
                 run_script.addArg("-drive");

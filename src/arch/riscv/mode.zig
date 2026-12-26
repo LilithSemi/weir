@@ -33,6 +33,7 @@ fn payloadStack(hartid: usize) ?*[1 << 20]u8 {
 
 const MSTATUS_MPP_MASK: usize = 3 << 11;
 const MSTATUS_MPP_S: usize = 1 << 11; // MPP = 0b01 (Supervisor)
+const MSTATUS_SIE: usize = 1 << 1;
 const MSTATUS_MPIE: usize = 1 << 7;
 const MSTATUS_FS_INITIAL: usize = 1 << 13;
 const MISA_F: usize = 1 << 5;
@@ -180,6 +181,16 @@ pub fn imageReturned(status: usize) void {
 /// Closes the image returned call. ExitBootServices calls it from S-mode.
 pub fn endImageReturn() void {
     returnable = false;
+}
+
+/// Sets satp to 0 and clears sstatus.SIE, as the SBI boot rules give a kernel.
+/// enterSupervisor does not change them.
+pub fn clearSupervisorState() void {
+    csr.clear("mstatus", MSTATUS_SIE);
+    if (csrImplemented("satp")) {
+        csr.write("satp", 0);
+        asm volatile ("sfence.vma" ::: .{ .memory = true });
+    }
 }
 
 /// Runtime-probe whether CSR `name` is implemented on this hart.

@@ -1,0 +1,11 @@
+# With BOOTRISCV64.EFI and Image on the ESP, Weir boots the EFI app and not
+# the Image.
+timeout 60
+absent [boot] booting \EFI\BOOT\Image
+expect [boot] booting \EFI\BOOT\BOOTRISCV64.EFI from device 0, read
+absent [boot] booting \EFI\BOOT\Image
+expect argtest: load options
+absent [boot] booting \EFI\BOOT\Image
+expect [boot] the image returned status 0
+absent [boot] booting \EFI\BOOT\Image
+expect [boot] no device held a bootable image

@@ -1,0 +1,1 @@
+console=hvc0 weir-image-test

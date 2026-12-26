@@ -1506,6 +1506,13 @@ fn initPages(image_base: usize, image_size: usize) void {
     }
 }
 
+/// Sets up the page pool for a kernel that boots with no EFI tables and gives
+/// it. The next prepare sets the pool up again.
+pub fn bootPages() *page_alloc.PageAllocator {
+    initPages(0, 0);
+    return &pages;
+}
+
 /// Build the EFI System Table and return its address (passed to the app in a1).
 /// `dtb`/`hartid` are published to the OS (config table + RISC-V boot protocol).
 /// `image_base`/`image_size` describe the loaded app for LoadedImage.

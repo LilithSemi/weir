@@ -1,7 +1,8 @@
 //! UEFI-style boot manager. It boots BootNext, then the BootOrder options,
 //! then on each device (the ESP of a GPT, or the whole disk) a kernel from an
 //! extlinux configuration or the removable-media path
-//! \EFI\BOOT\BOOTRISCV64.EFI. An image that returns goes on to the next
+//! \EFI\BOOT\BOOTRISCV64.EFI. When that file is not there, it boots a Linux
+//! Image from \EFI\BOOT\Image. An image that returns goes on to the next
 //! entry. The last entry is the Weir Shell on the apps volume.
 
 const std = @import("std");
@@ -12,6 +13,7 @@ const fat = @import("../fs/fat.zig");
 const fs = @import("../fs/fs.zig");
 const pe = @import("../loader/pe.zig");
 const extlinux = @import("extlinux.zig");
+const image_boot = @import("image_boot.zig");
 const load_option = @import("load_option.zig");
 const order = @import("order.zig");
 const boot_vars = @import("vars.zig");
@@ -63,6 +65,13 @@ pub const Entry = struct {
     key_input: bool = false,
 };
 
+/// A loaded entry of the boot order: an EFI image, or a Linux Image that
+/// boots with no EFI tables.
+pub const Next = union(enum) {
+    efi: Entry,
+    image: image_boot.Loaded,
+};
+
 /// The next boot entry: the boot options, then a device and the first
 /// source on it to try.
 pub const Cursor = struct {
@@ -82,10 +91,10 @@ pub fn first() Cursor {
 /// Load the next entry from `at`: a boot option, then a file on a block
 /// device. On success `at` names the entry after it, so a returned image goes
 /// on from there. Returns null when no entry is left.
-pub fn loadNext(at: *Cursor) ?Entry {
+pub fn loadNext(at: *Cursor) ?Next {
     const buf = staging(mem.kernel_read_base, mem.kernel_read_size);
     if (!at.options_done) {
-        if (nextOption(at, buf)) |entry| return entry;
+        if (nextOption(at, buf)) |entry| return .{ .efi = entry };
         at.options_done = true;
     }
     if (!storage.init()) {
@@ -95,7 +104,7 @@ pub fn loadNext(at: *Cursor) ?Entry {
     const devices = storage.devices();
     while (at.device < devices.len) {
         const i = at.device;
-        if (tryDevice(devices[i], i, buf, at)) |loaded| return .{ .image = loaded };
+        if (tryDevice(devices[i], i, buf, at)) |next| return next;
         console.out.print(
             "[boot] device {d} has no bootable image, trying the next\n",
             .{i},
@@ -226,10 +235,11 @@ fn loadOnAnyDevice(path: []const u8, buf: []u8) ?pe.Loaded {
 }
 
 /// Try the source that `at` names on device `sd` (index `i`, for logs): the
-/// extlinux file, then the removable-media path. Returns null to let the
-/// caller try the next device. Weir measures and publishes only once it
-/// commits to a device, so a device it skips leaves no trace in the TPM.
-fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?pe.Loaded {
+/// extlinux file, then the removable-media path, then a Linux Image when the
+/// removable-media path has no file. Returns null to let the caller try the
+/// next device. Weir measures and publishes only once it commits to a device,
+/// so a device it skips leaves no trace in the TPM.
+fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?Next {
     dev = sd.dev;
 
     const part = gpt.findEsp(&dev) orelse blk: {
@@ -243,11 +253,14 @@ fn tryDevice(sd: storage.Device, i: usize, buf: []u8, at: *Cursor) ?pe.Loaded {
 
     if (at.source == .extlinux) {
         at.source = .fallback;
-        if (loadExtlinux(sd, part, filesystem, buf)) |loaded| return loaded;
+        if (loadExtlinux(sd, part, filesystem, buf)) |loaded| return .{ .efi = .{ .image = loaded } };
     }
     at.device = i + 1;
     at.source = .extlinux;
-    return loadEfiFile(sd, i, part, filesystem, FALLBACK_PATH, buf);
+    if (loadEfiFile(sd, i, part, filesystem, FALLBACK_PATH, buf)) |loaded| return .{ .efi = .{ .image = loaded } };
+    if (fat.fileSize(FALLBACK_PATH) != null) return null;
+    const image = image_boot.load(i, filesystem) orelse return null;
+    return .{ .image = image };
 }
 
 const shell_path = "\\EFI\\apps\\shell.efi";

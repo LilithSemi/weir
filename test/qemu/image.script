@@ -1,0 +1,21 @@
+# Weir boots a Linux riscv Image from the ESP when the ESP has no
+# BOOTRISCV64.EFI. The test kernel checks its S-mode state and its tree. The
+# virtio-gpu framebuffer must be in /reserved-memory.
+timeout 60
+expect [display] 1280x800 x8r8g8b8, framebuffer at
+expect [boot] device 0: \EFI\BOOT\BOOTRISCV64.EFI not found on the ESP
+expect [boot] booting \EFI\BOOT\Image from device 0, read
+expect [boot] Image: entry 84000000,
+expect [boot] Image: initrd 12 bytes from \EFI\BOOT\initrd
+expect [boot] Image: cmdline console=hvc0 weir-image-test
+expect [boot] Image: device tree at
+expect [boot] Image: starting the kernel in S-mode
+expect image: a0 0 satp 0 sie 0
+expect image: bootargs console=hvc0 weir-image-test
+expect image: initrd ok
+expect image: reserved image ok
+expect image: reserved fdt ok
+expect image: reserved firmware ok
+expect image: reserved framebuffer ok
+expect image: done
+exited

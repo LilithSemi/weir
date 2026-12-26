@@ -18,6 +18,7 @@ const time = @import("time.zig");
 const manager = @import("boot/manager.zig");
 const boot_vars = @import("boot/vars.zig");
 const hotkey = @import("boot/hotkey.zig");
+const image_boot = @import("boot/image_boot.zig");
 const privilege = @import("arch/riscv/mode.zig");
 const uefi = @import("uefi/uefi.zig");
 const initrd = @import("uefi/initrd.zig");
@@ -740,8 +741,9 @@ fn netbootDisk() ?usize {
 
 /// Run the boot sources in priority order. An EFI image runs under an EFI
 /// System Table, and when it returns Weir goes on to the next entry. Returns
-/// the S-mode handoff of an ELF payload or the runtime self-test. When nothing
-/// else boots, Weir starts the Weir Shell, and then halts. See noBoot.
+/// the S-mode handoff of a Linux Image, an ELF payload or the runtime
+/// self-test. When nothing else boots, Weir starts the Weir Shell, and then
+/// halts. See noBoot.
 pub fn handoff(hartid: usize, dtb: usize) Handoff {
     console.out.writeAll("[weir] handoff: entered\n") catch {};
 
@@ -791,8 +793,13 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
         var at = manager.first();
         var netboot_left = netboot.enabled and !config.netboot_first;
         while (true) {
-            if (manager.loadNext(&at)) |entry| {
-                runEntry(entry, hartid, dtb_stable);
+            if (manager.loadNext(&at)) |next| {
+                switch (next) {
+                    .efi => |entry| runEntry(entry, hartid, dtb_stable),
+                    .image => |image| if (image_boot.start(image, entryDtb(dtb_stable))) |fdt| {
+                        return .{ .entry = image.entry, .a0 = hartid, .a1 = fdt };
+                    },
+                }
                 continue;
             }
             if (!netboot_left) break;

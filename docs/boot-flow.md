@@ -113,7 +113,9 @@ The boot manager tries the entries in this order:
    key, from `BootNext` or from firmware setup.
 3. On each device, `\extlinux\extlinux.conf`, then
    `\boot\extlinux\extlinux.conf`, then the removable-media fallback
-   `\EFI\BOOT\BOOTRISCV64.EFI`.
+   `\EFI\BOOT\BOOTRISCV64.EFI`. When the ESP has no
+   `\EFI\BOOT\BOOTRISCV64.EFI`, Weir boots `\EFI\BOOT\Image` if it is there.
+   See [Boot a Linux Image](#boot-a-linux-image).
 
 Before Weir starts a `Boot####` option, it sets `BootCurrent` to the option
 number. The option data becomes the load options of the image. An option with
@@ -190,6 +192,38 @@ Weir prints these lines when it boots this entry:
 [boot] extlinux: append console=ttyS0 earlycon=sbi root=/dev/vda2
 [boot] extlinux: initrd \nixos\initrd, 25839441 bytes
 ```
+
+## Boot a Linux Image
+
+A Linux format riscv64 Image boots with no EFI tables. Weir checks its 64
+byte header: the `RSC\x05` magic at 0x38, and an image size that is not less
+than the file size. An image size of 0 means the file size. Weir loads the
+Image at a 2 MiB aligned address plus `text_offset` and starts it in S-mode.
+a0 is the boot hart and a1 is a device tree. satp is 0 and sstatus.SIE is 0.
+The SBI stays: the debug console, the timer, IPI, HSM and system reset. The
+other harts wait in HSM until the kernel starts them.
+
+Two more files on the ESP are optional:
+
+- `\EFI\BOOT\initrd` goes into a block of free RAM of its size. The tree
+  gets `linux,initrd-start` and `linux,initrd-end` in `/chosen`. When the
+  file does not fit in free RAM, or the tree has no room beside it, the Image
+  boots with no initrd.
+- `\EFI\BOOT\cmdline` holds one line of at most 1024 bytes. It becomes
+  `/chosen/bootargs`. An empty file gives an empty `bootargs`. With no file,
+  the tree keeps its `bootargs`.
+
+The tree gets a `/reserved-memory` child with `reg` for the firmware window,
+the Image, the initrd and the tree. Each framebuffer in RAM gets a
+`framebuffer` child, because the display keeps its scanout after the hand-off.
+A framebuffer that the SoC tree reserves with `memory-region` gets no second
+child. The firmware window and the framebuffers have `no-map`, so the kernel
+can read the others through its linear map. After the tree edit, Weir measures
+the Image and the initrd into PCR 4, and the path and the command line into
+PCR 5.
+
+Before the kernel starts, Weir stops the boot devices as ExitBootServices
+does.
 
 ## After hand-off
 
