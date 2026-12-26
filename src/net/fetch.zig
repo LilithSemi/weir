@@ -88,6 +88,7 @@ pub fn Fetcher(comptime Conn: type) type {
                 .interface = undefined,
                 .state = .ready,
                 .max_head_len = buf.len,
+                .side = .response,
             };
             const head_bytes = reply.receiveHead() catch |err| switch (err) {
                 error.ReadFailed => return in.err.?,
