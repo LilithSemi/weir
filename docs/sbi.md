@@ -15,7 +15,7 @@ Weir reports SBI specification version 2.0. Its implementation ID is `MWRI`
 | Timer (TIME) | `0x54494D45` | `set_timer` |
 | IPI | `0x735049` | `send_ipi` |
 | RFENCE | `0x52464E43` | `remote_fence_i`, `remote_sfence_vma`, `remote_sfence_vma_asid` |
-| HSM | `0x48534D` | `hart_start`, `hart_stop`, `hart_get_status` |
+| HSM | `0x48534D` | `hart_start`, `hart_stop`, `hart_get_status`, `hart_suspend` |
 | Debug console (DBCN) | `0x4442434E` | `console_write`, `console_read`, `console_write_byte` |
 | System reset (SRST) | `0x53525354` | `system_reset` |
 | Weir firmware | `0x0A575249` | variable `call`, image returned |
@@ -44,7 +44,9 @@ booted OS an interactive console.
 `send_ipi` and the RFENCE functions target a set of harts through a CLINT
 software-interrupt mailbox (`src/sbi/ipi.zig`). A hart fences itself directly
 and never sends itself an IPI. HSM parks secondary harts in M-mode until a
-`hart_start` wakes one at the entry point the caller gave.
+`hart_start` wakes one at the entry point the caller gave. `hart_suspend` takes
+the default retentive type 0 and the default non-retentive type `0x80000000`.
+Both wait with `wfi` until an interrupt comes.
 
 ## Variables
 

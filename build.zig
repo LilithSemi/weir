@@ -737,11 +737,33 @@ pub fn build(b: *std.Build) void {
     const image_efi_img = image_efi_disk.addOutputFileArg("image_efi.img");
     image_efi_disk.addFileArg(argtest_efi);
     image_efi_disk.addFileArg(image_bin);
+    // smp.script: a test kernel for two harts, alone on an ESP.
+    const smp_kernel = b.addExecutable(.{
+        .name = "smp_kernel",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/qemu/smp_kernel.zig"),
+            .target = target,
+            .optimize = .ReleaseSmall,
+            .code_model = .medium,
+        }),
+    });
+    smp_kernel.entry = .{ .symbol_name = "_start" };
+    smp_kernel.setLinkerScript(b.path("test/qemu/image_kernel.ld"));
+    const smp_esp_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v SMPESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/Image",
+    });
+    const smp_esp_img = smp_esp_disk.addOutputFileArg("smp_esp.img");
+    smp_esp_disk.addFileArg(smp_kernel.addObjCopy(.{ .format = .binary }).getOutput());
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
         .{ .name = "image.script", .image = image_esp_img },
         .{ .name = "image_efi.script", .image = image_efi_img },
+        .{ .name = "smp.script", .image = smp_esp_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
@@ -832,6 +854,7 @@ pub fn build(b: *std.Build) void {
             }
             if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "image.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
             if (std.mem.eql(u8, name, "pcigpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-pci" });
+            if (std.mem.eql(u8, name, "smp.script")) run_script.addArgs(&.{ "-smp", "2" });
             if (std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);

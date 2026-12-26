@@ -15,6 +15,11 @@ pub const MAX_HARTS = 8;
 const STARTED: u32 = 0;
 const STOPPED: u32 = 1;
 const START_PENDING: u32 = 2;
+const SUSPENDED: u32 = 4;
+
+// hart_suspend types. Other values are reserved or platform specific.
+const SUSPEND_RETENTIVE: u32 = 0x0000_0000;
+const SUSPEND_NON_RETENTIVE: u32 = 0x8000_0000;
 
 // SBI error codes.
 const ERR_FAILED: usize = errCode(-1);
@@ -76,6 +81,21 @@ pub fn hartStop() noreturn {
     const hartid = csr.read("mhartid");
     @atomicStore(u32, &harts[hartid].state, STOPPED, .release);
     wait(hartid);
+}
+
+/// SBI hart_suspend for the calling hart. It waits for an interrupt with wfi.
+/// The retentive type returns 0. The non-retentive type does not return: the
+/// hart starts again at `resume_addr` as after hart_start.
+pub fn hartSuspend(type_arg: usize, resume_addr: usize, opaque_arg: usize) usize {
+    const suspend_type: u32 = @truncate(type_arg);
+    if (suspend_type != SUSPEND_RETENTIVE and suspend_type != SUSPEND_NON_RETENTIVE) return ERR_INVALID_PARAM;
+    const hartid = csr.read("mhartid");
+    @atomicStore(u32, &harts[hartid].state, SUSPENDED, .release);
+    asm volatile ("wfi");
+    @atomicStore(u32, &harts[hartid].state, STARTED, .release);
+    if (suspend_type == SUSPEND_RETENTIVE) return 0;
+    mode.clearSupervisorState();
+    mode.enterSupervisor(resume_addr, hartid, opaque_arg);
 }
 
 /// SBI hart_get_status. Returns the state, or null for an invalid hart id.

@@ -100,7 +100,8 @@ fn time(fid: usize, args: [6]usize) Ret {
     };
 }
 
-/// HSM extension: hart_start (0), hart_stop (1), hart_get_status (2).
+/// HSM extension: hart_start (0), hart_stop (1), hart_get_status (2),
+/// hart_suspend (3).
 fn hartStateMgmt(fid: usize, args: [6]usize) Ret {
     return switch (fid) {
         0 => .{ .err = hsm.hartStart(args[0], args[1], args[2]) },
@@ -110,6 +111,7 @@ fn hartStateMgmt(fid: usize, args: [6]usize) Ret {
                 break :blk .{ .err = SBI_ERR_INVALID_PARAM };
             break :blk .{ .val = state };
         },
+        3 => .{ .err = hsm.hartSuspend(args[0], args[1], args[2]) },
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };
 }

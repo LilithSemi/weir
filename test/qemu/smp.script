@@ -1,0 +1,17 @@
+# Two harts. A test kernel starts hart 1 through SBI HSM, suspends it in both
+# ways, stops it and starts it again.
+timeout 60
+expect [boot] Image: starting the kernel in S-mode
+expect smp: hart 0 boots, hart 1 status 1
+expect smp: hart 1 a1 5157 satp 0
+expect smp: hart_start err 0
+expect smp: hart 1 suspended
+expect smp: retentive suspend err 0
+expect smp: hart 1 stopped
+expect smp: remote fence.i err 0
+expect smp: hart 1 a1 2 satp 0
+expect smp: hart_start again err 0
+expect smp: hart 1 a1 3 satp 0
+expect smp: resumed at the entry
+expect smp: done
+exited
