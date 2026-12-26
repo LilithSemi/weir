@@ -108,6 +108,10 @@ fn imageOnlyEsp(b: *std.Build, target: std.Build.ResolvedTarget, name: []const u
             .target = target,
             .optimize = .ReleaseSmall,
             .code_model = .medium,
+            .imports = &.{.{
+                .name = "dtree",
+                .module = b.dependency("dtree", .{ .target = target, .optimize = .ReleaseSmall }).module("dtree"),
+            }},
         }),
     });
     kernel.entry = .{ .symbol_name = "_start" };
@@ -773,9 +777,10 @@ pub fn build(b: *std.Build) void {
     const image_efi_img = image_efi_disk.addOutputFileArg("image_efi.img");
     image_efi_disk.addFileArg(argtest_efi);
     image_efi_disk.addFileArg(image_bin);
-    // smp.script and fault.script: test kernels alone on an ESP.
+    // smp.script, fault.script and aia.script: test kernels alone on an ESP.
     const smp_esp_img = imageOnlyEsp(b, target, "smp_kernel", "test/qemu/smp_kernel.zig");
     const fault_esp_img = imageOnlyEsp(b, target, "fault_kernel", "test/qemu/fault_kernel.zig");
+    const aia_esp_img = imageOnlyEsp(b, target, "aia_kernel", "test/qemu/aia_kernel.zig");
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
@@ -783,6 +788,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "image_efi.script", .image = image_efi_img },
         .{ .name = "smp.script", .image = smp_esp_img },
         .{ .name = "fault.script", .image = fault_esp_img },
+        .{ .name = "aia.script", .image = aia_esp_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
@@ -798,6 +804,15 @@ pub fn build(b: *std.Build) void {
     vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, false);
     const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script" };
+    // A tree with an APLIC runs aia.script and no other script.
+    const aia_tree = if (dtb_path) |p| switch (p) {
+        .cwd_relative => |path| blk: {
+            const bytes = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(16 << 20)) catch |err|
+                std.debug.panic("cannot read {s}: {t}", .{ path, err });
+            break :blk std.mem.indexOf(u8, bytes, "riscv,aplic") != null;
+        },
+        else => false,
+    } else false;
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
@@ -815,6 +830,7 @@ pub fn build(b: *std.Build) void {
             }
         }.lessThan);
         for (names.items) |name| {
+            if (std.mem.eql(u8, name, "aia.script") != aia_tree) continue;
             const uses_vars = for (var_scripts) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
@@ -874,6 +890,7 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "image.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
             if (std.mem.eql(u8, name, "pcigpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-pci" });
             if (std.mem.eql(u8, name, "smp.script")) run_script.addArgs(&.{ "-smp", "2" });
+            if (std.mem.eql(u8, name, "aia.script")) run_script.addArgs(&.{ "-machine", "virt,aia=aplic-imsic", "-cpu", "rv64,smaia=true,ssaia=true,smstateen=true" });
             if (std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);

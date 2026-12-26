@@ -1,0 +1,12 @@
+# An AIA machine. The OS tree hides the machine-level interrupt controllers,
+# and an MSI from the S-level APLIC reaches the S-level IMSIC of hart 0.
+timeout 60
+expect [aia] aplic @c000000: 96 sources delegated, msi to imsic @24000000 and @28000000
+expect [boot] Image: starting the kernel in S-mode
+expect aia: interrupt-controller@24000000 status disabled
+expect aia: interrupt-controller@c000000 status disabled
+expect aia: interrupt-controller@28000000 status okay
+expect aia: interrupt-controller@d000000 status okay
+expect aia: stopei 50005
+expect aia: done
+exited

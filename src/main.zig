@@ -20,6 +20,7 @@ const boot_vars = @import("boot/vars.zig");
 const hotkey = @import("boot/hotkey.zig");
 const image_boot = @import("boot/image_boot.zig");
 const privilege = @import("arch/riscv/mode.zig");
+const aia = @import("arch/riscv/aia.zig");
 const uefi = @import("uefi/uefi.zig");
 const initrd = @import("uefi/initrd.zig");
 const rt_selftest = @import("uefi/rt_selftest.zig");
@@ -84,6 +85,7 @@ pub fn boot(hartid: usize, dtb: usize) void {
         "[fdt] using the build-embedded device tree\n",
     ) catch {};
     platform.report();
+    aia.init();
     if (mem.useFsblSize()) |size| console.out.print(
         "[plat] the fsbl found {d} MiB of ram, the tree gives {d} MiB\n",
         .{ size >> 20, soc.ram_size >> 20 },

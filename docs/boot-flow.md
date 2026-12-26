@@ -33,7 +33,9 @@ to start them. The bring-up runs in this order:
 1. **Discover the platform.** Read the device tree and find the peripheral
    addresses. This happens before the console, so the console uses the UART the
    tree reports.
-2. **Console.** Bring up the UART and print the banner.
+2. **Console.** Bring up the UART and print the banner. Then, on a tree with an
+   AIA root APLIC, Weir gives each delegated source to the child domain and sets
+   the MSI addresses of the machine and supervisor IMSIC files.
 3. **ACPI.** Build the ACPI tables, or read the tables QEMU prepared. See
    [acpi.md](acpi.md).
 4. **Variables.** Bring up the UEFI variable store, backed by flash when present.
@@ -230,3 +232,7 @@ does.
 The operating system runs in S-mode. Weir stays resident in M-mode as the SBI
 provider. When the OS makes an `ecall`, the trap handler routes it to the SBI,
 which services it and returns to S-mode. See [sbi.md](sbi.md).
+
+The tree that the OS gets has the machine-level IMSIC and APLIC nodes disabled.
+On a hart with Smstateen, Weir sets the IMSIC, AIA and CSRIND bits of
+`mstateen0`, so the OS can use its IMSIC file.

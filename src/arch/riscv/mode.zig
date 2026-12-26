@@ -291,6 +291,19 @@ pub fn enterSupervisor(entry: usize, hartid: usize, dtb: usize) noreturn {
         clint.sstc = (csr.read("menvcfg") & MENVCFG_STCE) != 0;
     }
 
+    // With Smstateen, S-mode reaches its IMSIC file, the AIA CSRs, siselect
+    // with sireg, senvcfg and sstateen0 only when M-mode sets these bits.
+    // Without Smstateen the CSR does not exist.
+    if (csrImplemented("0x30c")) {
+        const MSTATEEN0_IMSIC: usize = 1 << 58;
+        const MSTATEEN0_AIA: usize = 1 << 59;
+        const MSTATEEN0_CSRIND: usize = 1 << 60;
+        const MSTATEEN0_ENVCFG: usize = 1 << 62;
+        const MSTATEEN0_SE0: usize = 1 << 63;
+        const aia = MSTATEEN0_IMSIC | MSTATEEN0_AIA | MSTATEEN0_CSRIND;
+        csr.set("0x30c", aia | MSTATEEN0_ENVCFG | MSTATEEN0_SE0);
+    }
+
     // Enable machine software interrupts so CLINT IPIs trap to M-mode while the
     // hart runs in S-mode. M-mode then relays them to S-mode as SSIP.
     csr.set("mie", MIE_MSIE);
