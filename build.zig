@@ -808,7 +808,21 @@ pub fn build(b: *std.Build) void {
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
     vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, false);
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script" };
+    // fwsetup.script: the variable store with the Weir Shell, vartest, argtest
+    // and the setup app.
+    const fwsetup_efi = app_build.efi(b, "fwsetup", b.path("apps/fwsetup/main.zig"));
+    const setup_pack = b.addRunArtifact(appfs_pack);
+    const setup_apps = setup_pack.addOutputFileArg("weir-setup-test.img");
+    setup_pack.addArg("EFI\\apps\\argtest.efi");
+    setup_pack.addFileArg(argtest_efi);
+    setup_pack.addArg("EFI\\apps\\fwsetup.efi");
+    setup_pack.addFileArg(fwsetup_efi);
+    setup_pack.addArg("EFI\\apps\\shell.efi");
+    setup_pack.addFileArg(test_shell_efi);
+    setup_pack.addArg("EFI\\apps\\vartest.efi");
+    setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
+    const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, false);
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script" };
     // A tree with an APLIC runs aia.script and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {
         .cwd_relative => |path| blk: {
@@ -842,7 +856,9 @@ pub fn build(b: *std.Build) void {
             if (uses_vars and !(disk_tools and dtb_path != null)) {
                 continue;
             }
-            const firmware = if (uses_vars)
+            const firmware = if (std.mem.eql(u8, name, "fwsetup.script"))
+                setup_bin
+            else if (uses_vars)
                 vars_bin
             else if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "pcigpu.script"))
                 gpu_bin

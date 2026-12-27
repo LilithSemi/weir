@@ -1,0 +1,48 @@
+# F2 at boot starts Weir Setup. The text view shows the boot options. A move,
+# an Active change and a timeout are saved, and the board resets with them.
+timeout 180
+expect fs0:\>
+send vartest set Boot0001 7 010000004c004f006e006500000004012a00010000000008000000000000de17000000000000443322116655887799aabbccddeeff00020204041e005c0041005200470054004500530054002e0045004600490000007fff04006f006e006500
+expect fs0:\>
+send vartest set Boot0002 7 010000004c00540077006f00000004012a00010000000008000000000000de17000000000000443322116655887799aabbccddeeff00020204041e005c0041005200470054004500530054002e0045004600490000007fff0400740077006f00
+expect fs0:\>
+send vartest set BootOrder 7 01000200
+expect fs0:\>
+send reset -c
+sendUntil 1b4f51 [boot] F2 is waiting, setup goes first
+expect Weir Setup
+expect [Info]
+expect   Firmware:
+byte 09
+expect [Boot]
+expect > [x] Boot0001 One
+expect   [x] Boot0002 Two
+byte 1b
+byte 5b
+byte 42
+expect > [x] Boot0002 Two
+byte 2b
+expect > [x] Boot0002 Two
+expect   [x] Boot0001 One
+byte 0d
+expect > [ ] Boot0002 Two
+byte 1b
+byte 5b
+byte 41
+expect > Timeout: 0 s
+byte 35
+expect > Timeout: 5 s
+byte 09
+expect [Exit]
+expect > Save and reset
+byte 0d
+expect fwsetup: saved, reset
+expect [boot] press ESC for the Weir Shell
+byte 1b
+expect fs0:\>
+send vartest get BootOrder
+expect BootOrder attributes 0x7 data 02000100
+send vartest get Timeout
+expect Timeout attributes 0x7 data 0500
+send vartest get Boot0002
+expect Boot0002 attributes 0x7 data 00000000

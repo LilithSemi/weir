@@ -84,6 +84,24 @@ short Hard Drive path, as `efibootmgr` writes it, it uses the volume that has
 the partition. When the entry returns, the list shows again. An OS loader that
 the boot manager starts gets console input.
 
+## Weir Setup
+
+`fwsetup.efi` is not in the default build. Add it with `-Dapps=fwsetup`. F2 at
+boot and `systemctl reboot --firmware-setup` start it.
+
+It has three pages. Tab goes to the next page.
+
+- Info: the firmware, the system, the CPU and the memory from the SMBIOS table.
+- Boot: the boot options in `BootOrder` that are not hidden, and `Timeout`.
+  Enter turns an option on or off, `+` and `-` move it, and N makes it
+  `BootNext`. The digit keys and Backspace change `Timeout`.
+- Exit: Save and reset, Discard changes, and Exit.
+
+Save writes only the variables that changed, then resets the board. Exit and
+ESC go back to the firmware. With changes not saved, they ask first.
+
+The app always shows its menu as text on the console.
+
 ## The shell
 
 At start, the shell runs `\startup.nsh` of the apps volume. Then it runs
