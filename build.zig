@@ -439,6 +439,7 @@ pub fn build(b: *std.Build) void {
     const pure_tests = [_][]const u8{
         "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",
+        "apps/fwsetup/smbios.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",
