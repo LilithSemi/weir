@@ -449,12 +449,46 @@ pub fn build(b: *std.Build) void {
     const install_packed = b.addInstallBinFile(packed_bin, "weir-firmware-packed.bin");
     b.getInstallStep().dependOn(&install_packed.step);
 
+    // The ESRT version packs major, minor and patch in one u32.
+    if (weir_version.minor > 0xff or weir_version.patch > 0xff or weir_version.major > 0xffff)
+        @panic("the version does not fit the ESRT version: minor and patch are at most 255");
+    const esrt_version: u32 = @intCast(weir_version.major << 16 | weir_version.minor << 8 | weir_version.patch);
+
+    // The UEFI capsule of the packed image.
+    const capsule_format_mod = b.createModule(.{
+        .root_source_file = b.path("src/capsule/format.zig"),
+        .target = b.graph.host,
+    });
+    const mkcapsule = b.addExecutable(.{
+        .name = "mkcapsule",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/mkcapsule.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "format", .module = capsule_format_mod }},
+        }),
+    });
+    const make_capsule = b.addRunArtifact(mkcapsule);
+    make_capsule.addFileArg(packed_bin);
+    const capsule_file = make_capsule.addOutputFileArg("weir-firmware.cap");
+    make_capsule.addArg(b.fmt("{d}", .{esrt_version}));
+    const install_capsule = b.addInstallBinFile(capsule_file, "weir-firmware.cap");
+    b.getInstallStep().dependOn(&install_capsule.step);
+    b.step("capsule", "Build the UEFI capsule").dependOn(&install_capsule.step);
+
     // `zig build test` runs the unit tests of the platform-independent parts.
     // They build for the host, so only modules with no hardware or SoC imports
     // belong here. The files in `pure_tests` are such modules: they lay out
     // table bytes and nothing else, so their tests pin the tables an OS reads.
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
+    const mkcapsule_test_mod = b.createModule(.{
+        .root_source_file = b.path("tools/mkcapsule.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "format", .module = capsule_format_mod }},
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mkcapsule_test_mod })).step);
     const pure_tests = [_][]const u8{
         "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",

@@ -64,10 +64,15 @@ pub fn uuid5(comptime namespace: [16]u8, comptime name: []const u8) [36]u8 {
     }
 }
 
+/// The tag ID of a product. It does not change with the version.
+pub fn tagId(comptime product: []const u8) [36]u8 {
+    return uuid5(tag_namespace, product);
+}
+
 fn payload(comptime id: Identity) []const u8 {
     const version = std.fmt.comptimePrint("{d}.{d}.{d}", .{ id.major, id.minor, id.patch });
     return cbor.map(&.{
-        .{ .key = key.tag_id, .value = cbor.text(&uuid5(tag_namespace, id.product)) },
+        .{ .key = key.tag_id, .value = cbor.text(&tagId(id.product)) },
         .{ .key = key.tag_version, .value = cbor.uint(0) },
         .{ .key = key.software_name, .value = cbor.text("Weir") },
         .{ .key = key.software_version, .value = cbor.text(version) },
@@ -145,5 +150,5 @@ test "the capsule checks read the magic, the slot and the tag ID of this blob" {
     var image: [capsule.uswid_offset + slot_size]u8 = @splat(0);
     const blob = comptime build(test_id);
     @memcpy(image[capsule.uswid_offset..][0..blob.len], blob);
-    try std.testing.expectEqualSlices(u8, &comptime uuid5(tag_namespace, test_id.product), &capsule.tagIdIn(&image).?);
+    try std.testing.expectEqualSlices(u8, &comptime tagId(test_id.product), &capsule.tagIdIn(&image).?);
 }

@@ -14,8 +14,13 @@ const build_text = std.fmt.comptimePrint("{d}.{d}.{d}", .{ version.major, versio
     (if (version.pre) |pre| "-" ++ pre else "") ++
     (if (version.build) |b| "+" ++ b else "");
 
+const product = table.productName(board.info, soc.model);
+
+/// The tag ID text that the blob holds.
+pub const tag_id: [36]u8 = blob.tagId(product);
+
 const bytes = blob.build(.{
-    .product = table.productName(board.info, soc.model),
+    .product = product,
     .major = version.major,
     .minor = version.minor,
     .patch = version.patch,

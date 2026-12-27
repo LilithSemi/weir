@@ -63,3 +63,22 @@ The update payload is `weir-firmware-packed.bin`. fwupd writes it from offset 0
 of the partition.
 
 To check the blob of a build, see [testing.md](testing.md#fwupd).
+
+## UEFI capsule
+
+`zig build capsule` gives `bin/weir-firmware.cap`, and `zig build` installs it
+too. It is a UEFI firmware management capsule that holds the packed image. The
+capsule has the image type ID of the board, which is the uSWID `tag-id`, and a
+small header with the version, the length and a CRC-32 of the image.
+
+The ESRT entry of Weir has these values:
+
+- `FwClass` is the `tag-id` of the blob.
+- `FwType` is 1, system firmware.
+- `FwVersion` is `major << 16 | minor << 8 | patch`. Version 0.1.0 is
+  `0x00000100`. The build fails when the minor or patch number is more than 255.
+
+fwupd sees two devices for the firmware: the MTD device and the UEFI device.
+River's quirk file selects the one that does the update. Capsules are not
+signed yet. A capsule does not write the flash while a FlashLock variable
+locks the partition.

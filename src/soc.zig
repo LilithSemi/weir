@@ -273,6 +273,9 @@ pub const mtdparts: []const u8 = blk: {
 /// Index of the `river-vars` partition in `flash_partitions`.
 pub const vars_partition_index: ?usize = flash_dt.findPartition(flash_partitions, "river-vars");
 
+/// Index of the `river-firmware` partition in `flash_partitions`.
+pub const firmware_partition_index: ?usize = flash_dt.findPartition(flash_partitions, "river-firmware");
+
 /// The second bank of a `cfi-flash` node (QEMU virt). The variable store uses it.
 pub const cfi_vars_base: ?usize = if (flashScan().cfiBank(1)) |r| @intCast(r.base) else null;
 

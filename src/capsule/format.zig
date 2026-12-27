@@ -24,9 +24,9 @@ pub const uswid_magic = [16]u8{
     0xa3, 0xe6, 0x7a, 0x52, 0xaa, 0xee, 0x3b, 0xaf,
 };
 
-const capsule_header_len = 28;
-const fmp_header_len = 16;
-const image_header_len = 48;
+pub const capsule_header_len = 28;
+pub const fmp_header_len = 16;
+pub const image_header_len = 48;
 
 pub const Wcap = extern struct {
     magic: [4]u8 = "WCAP".*,
@@ -39,19 +39,30 @@ pub const Target = struct { fw_class: [16]u8, tag_id: [36]u8, max_image: usize }
 pub const Checked = struct { image: []const u8, fw_version: u32 };
 pub const Error = error{ NotFmp, WrongClass, InvalidFormat, TooBig, WrongBoard };
 
+/// A GUID in text as 16 bytes in EFI order. Null when the text is not a GUID.
+pub fn guidFromTextRuntime(text: *const [36]u8) ?[16]u8 {
+    for (text, 0..) |c, i| {
+        const dash = i == 8 or i == 13 or i == 18 or i == 23;
+        if (dash != (c == '-') or (!dash and !std.ascii.isHex(c))) return null;
+    }
+    var out: [16]u8 = undefined;
+    const d1 = std.fmt.parseInt(u32, text[0..8], 16) catch return null;
+    const d2 = std.fmt.parseInt(u16, text[9..13], 16) catch return null;
+    const d3 = std.fmt.parseInt(u16, text[14..18], 16) catch return null;
+    std.mem.writeInt(u32, out[0..4], d1, .little);
+    std.mem.writeInt(u16, out[4..6], d2, .little);
+    std.mem.writeInt(u16, out[6..8], d3, .little);
+    var tail: [16]u8 = undefined;
+    tail[0..4].* = text[19..23].*;
+    tail[4..16].* = text[24..36].*;
+    for (0..8) |i| out[8 + i] = std.fmt.parseInt(u8, tail[i * 2 ..][0..2], 16) catch return null;
+    return out;
+}
+
 pub fn guidFromText(comptime text: []const u8) [16]u8 {
     comptime {
-        std.debug.assert(text.len == 36);
-        var out: [16]u8 = undefined;
-        const d1 = std.fmt.parseInt(u32, text[0..8], 16) catch unreachable;
-        const d2 = std.fmt.parseInt(u16, text[9..13], 16) catch unreachable;
-        const d3 = std.fmt.parseInt(u16, text[14..18], 16) catch unreachable;
-        std.mem.writeInt(u32, out[0..4], d1, .little);
-        std.mem.writeInt(u16, out[4..6], d2, .little);
-        std.mem.writeInt(u16, out[6..8], d3, .little);
-        const tail = text[19..23] ++ text[24..36];
-        for (0..8) |i| out[8 + i] = std.fmt.parseInt(u8, tail[i * 2 ..][0..2], 16) catch unreachable;
-        return out;
+        if (text.len != 36) @compileError("a GUID in text has 36 characters");
+        return guidFromTextRuntime(text[0..36]) orelse @compileError("not a GUID: " ++ text);
     }
 }
 
@@ -339,4 +350,11 @@ test "the ESRT bytes" {
         0,    2,    1,    0,    3,    0,    0,    0,
     };
     try std.testing.expectEqualSlices(u8, &want, &got);
+}
+
+test "a runtime guid parse gives the comptime bytes and rejects bad text" {
+    try std.testing.expectEqualSlices(u8, &fmp_capsule_guid, &guidFromTextRuntime("6dcbd5ed-e82d-4c44-bda1-7194199ad92a").?);
+    try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("6dcbd5ed_e82d-4c44-bda1-7194199ad92a"));
+    try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("6dcbd5ed-e82d-4c44-bda1-7194199ad92g"));
+    try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("+dcbd5ed-e82d-4c44-bda1-7194199ad92a"));
 }
