@@ -35,19 +35,29 @@ const AppBuild = struct {
 
     /// Builds the app at `root` and gives its PE file.
     fn efi(app: AppBuild, b: *std.Build, name: []const u8, root: std.Build.LazyPath) std.Build.LazyPath {
-        const exe = b.addExecutable(.{
-            .name = name,
-            .root_module = b.createModule(.{
-                .root_source_file = root,
-                .target = app.target,
-                .optimize = .ReleaseSmall,
-                .imports = &.{
-                    .{ .name = "uefi", .module = app.uefi },
-                    .{ .name = "start", .module = app.start },
-                    .{ .name = "load_option", .module = app.load_option },
-                },
-            }),
+        return app.efiWith(b, name, root, &.{});
+    }
+
+    /// As `efi`, with more imports for the app.
+    fn efiWith(
+        app: AppBuild,
+        b: *std.Build,
+        name: []const u8,
+        root: std.Build.LazyPath,
+        extra: []const std.Build.Module.Import,
+    ) std.Build.LazyPath {
+        const mod = b.createModule(.{
+            .root_source_file = root,
+            .target = app.target,
+            .optimize = .ReleaseSmall,
+            .imports = &.{
+                .{ .name = "uefi", .module = app.uefi },
+                .{ .name = "start", .module = app.start },
+                .{ .name = "load_option", .module = app.load_option },
+            },
         });
+        for (extra) |import| mod.addImport(import.name, import.module);
+        const exe = b.addExecutable(.{ .name = name, .root_module = mod });
         exe.pie = true;
         exe.entry = .{ .symbol_name = "EfiMain" };
         const convert = b.addRunArtifact(app.elf2efi);
@@ -882,6 +892,16 @@ pub fn build(b: *std.Build) void {
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
     vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
+    // capsuletest holds the capsule of the main firmware, which has the same tag-id.
+    const capsule_src = b.addWriteFiles();
+    _ = capsule_src.addCopyFile(capsule_file, "weir-firmware.cap");
+    const capsule_mod = b.createModule(.{
+        .root_source_file = capsule_src.add("capsule.zig", "pub const bytes = @embedFile(\"weir-firmware.cap\");\n"),
+    });
+    vars_pack.addArg("EFI\\apps\\capsuletest.efi");
+    vars_pack.addFileArg(app_build.efiWith(b, "capsuletest", b.path("apps/capsuletest/main.zig"), &.{
+        .{ .name = "capsule", .module = capsule_mod },
+    }));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, .{ .capsule_test_region = true });
     // fwsetup.script: the variable store with the Weir Shell, vartest, argtest
     // and the setup app.
@@ -896,7 +916,7 @@ pub fn build(b: *std.Build) void {
     setup_pack.addArg("EFI\\apps\\vartest.efi");
     setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, .{});
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script", "capsule.script" };
     // A tree with an APLIC runs aia.script and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {
         .cwd_relative => |path| blk: {

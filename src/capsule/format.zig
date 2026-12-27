@@ -141,6 +141,17 @@ pub fn esrt(fw_class: [16]u8, fw_version: u32, last_version: u32, last_status: S
     return out;
 }
 
+pub const LastResult = struct { version: u32, status: Status };
+
+/// The `WeirCapsuleResult` data: version and status, each a u32 LE, with NV and BS
+/// access. Other data gives version 0 and success, as when there is no result.
+pub fn lastResultOf(attributes: u32, data: []const u8) LastResult {
+    const none: LastResult = .{ .version = 0, .status = .success };
+    if (data.len != 8 or attributes != 0x3) return none;
+    const status = std.enums.fromInt(Status, readU32(data, 4)) orelse return none;
+    return .{ .version = readU32(data, 0), .status = status };
+}
+
 const test_class = guidFromText("11111111-2222-3333-4455-66778899aabb");
 const test_tag = "8c0e1d2a-0000-5000-8000-000000000001".*;
 const test_version = 0x100;
@@ -357,4 +368,22 @@ test "a runtime guid parse gives the comptime bytes and rejects bad text" {
     try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("6dcbd5ed_e82d-4c44-bda1-7194199ad92a"));
     try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("6dcbd5ed-e82d-4c44-bda1-7194199ad92g"));
     try std.testing.expectEqual(@as(?[16]u8, null), guidFromTextRuntime("+dcbd5ed-e82d-4c44-bda1-7194199ad92a"));
+}
+
+test "a stored result gives its version and status" {
+    var data: [8]u8 = undefined;
+    std.mem.writeInt(u32, data[0..4], 0x100, .little);
+    std.mem.writeInt(u32, data[4..8], 4, .little);
+    try std.testing.expectEqual(LastResult{ .version = 0x100, .status = .invalid_format }, lastResultOf(0x3, &data));
+}
+
+test "a stored result with other attributes, size or status gives none" {
+    const none: LastResult = .{ .version = 0, .status = .success };
+    var data: [8]u8 = undefined;
+    std.mem.writeInt(u32, data[0..4], 0x100, .little);
+    std.mem.writeInt(u32, data[4..8], 4, .little);
+    try std.testing.expectEqual(none, lastResultOf(0x7, &data));
+    try std.testing.expectEqual(none, lastResultOf(0x3, data[0..7]));
+    std.mem.writeInt(u32, data[4..8], 6, .little);
+    try std.testing.expectEqual(none, lastResultOf(0x3, &data));
 }

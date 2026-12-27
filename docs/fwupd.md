@@ -82,3 +82,11 @@ fwupd sees two devices for the firmware: the MTD device and the UEFI device.
 River's quirk file selects the one that does the update. Capsules are not
 signed yet. A capsule does not write the flash while a FlashLock variable
 locks the partition.
+
+UpdateCapsule writes the image before it returns, and works only before
+ExitBootServices. fwupd-efi (riscv64) calls it from its EFI app before the OS
+starts. After ExitBootServices, UpdateCapsule and QueryCapsuleCapabilities give
+`EFI_UNSUPPORTED`. QueryCapsuleCapabilities gives a maximum size of the region
+size plus 4 KiB and a cold reset. The ESRT has one entry. Its last attempt
+version and status come from the `WeirCapsuleResult` variable, which M-mode
+writes after each capsule. With no variable, both are 0.

@@ -41,6 +41,9 @@ const builtin = @import("builtin");
 const appvol = @import("appvol.zig");
 const mode = @import("../arch/riscv/mode.zig");
 const rt_abi = @import("../var/rt_abi.zig");
+const capsule_format = @import("../capsule/format.zig");
+const capsule_apply = @import("../capsule/apply.zig");
+const uswid = @import("../uswid.zig");
 
 const Status = uefi.Status;
 const tables = uefi.tables;
@@ -141,6 +144,29 @@ const ACPI_20_GUID = uefi.Guid{
     .clock_seq_low = 0x22,
     .node = .{ 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 },
 };
+
+// EFI_SYSTEM_RESOURCE_TABLE_GUID: how the OS finds the ESRT.
+const ESRT_GUID = std.mem.bytesToValue(uefi.Guid, &capsule_format.esrt_guid);
+
+const esrt_class = capsule_format.guidFromText(&uswid.tag_id);
+const esrt_version = capsule_format.fwVersion(config.version);
+
+/// The OS reads the ESRT after ExitBootServices, so it is in the runtime region.
+/// `.rt_data` is no-load, and `prepare` fills it.
+var esrt_table: [56]u8 align(8) linksection(".rt_data") = undefined; // zippy:ignore unsafe_undefined
+
+fn setEsrt(last: capsule_format.LastResult) void {
+    esrt_table = capsule_format.esrt(esrt_class, esrt_version, last.version, last.status);
+}
+
+/// Reads the result that M-mode stored through the S-mode variable path.
+fn refreshEsrt() void {
+    var data: [8]u8 = undefined;
+    var size: usize = data.len;
+    var attributes: u32 = 0;
+    const found = rt.getVariable(capsule_apply.result_name, &var_store.weir_guid, &attributes, &size, &data) == ok;
+    setEsrt(if (found) capsule_format.lastResultOf(attributes, data[0..size]) else capsule_format.lastResultOf(0, &.{}));
+}
 
 const RtPropertiesTable = extern struct {
     version: u16,
@@ -825,6 +851,58 @@ fn exitBootServices(image: uefi.Handle, map_key: usize) callconv(.c) usize {
         }
     }
     fixCrc(tables.RuntimeServices, &rt.table.hdr, &rt.table);
+    return ok;
+}
+
+const CapsuleList = ?[*]const ?*const tables.CapsuleHeader;
+
+/// Gives success when each header is an FMP capsule.
+fn checkCapsules(headers: CapsuleList, count: usize) usize {
+    const list = headers orelse return invalid_parameter;
+    if (count == 0) return invalid_parameter;
+    for (list[0..count]) |h| {
+        const header = h orelse return invalid_parameter;
+        if (!std.mem.eql(u8, std.mem.asBytes(&header.capsule_guid), &capsule_format.fmp_capsule_guid)) return @backingInt(Status.unsupported);
+    }
+    return ok;
+}
+
+fn capsuleCall(addr: usize, len: usize) Status {
+    var value: usize = undefined;
+    const err = asm volatile ("ecall"
+        : [err] "={x10}" (-> usize),
+          [value] "={x11}" (value),
+        : [addr] "{x10}" (addr),
+          [len] "{x11}" (len),
+          [fid] "{x16}" (rt_abi.fid_capsule),
+          [eid] "{x17}" (rt_abi.eid),
+        : .{ .memory = true });
+    return rt_abi.capsuleStatus(err, value);
+}
+
+/// UpdateCapsule: M-mode writes each capsule to flash before the call returns.
+/// The scatter list is for a capsule that waits for a reset, so it is not used.
+fn updateCapsule(headers: CapsuleList, count: usize, scatter: u64) callconv(.c) usize {
+    _ = scatter;
+    if (capsule_apply.region == null) return @backingInt(Status.unsupported);
+    const checked = checkCapsules(headers, count);
+    if (checked != ok) return checked;
+    var first: Status = .success;
+    for (headers.?[0..count]) |h| {
+        const header = h.?;
+        const status = capsuleCall(@intFromPtr(header), header.capsule_image_size);
+        if (first == .success) first = status;
+    }
+    refreshEsrt();
+    return @backingInt(first);
+}
+
+fn queryCapsuleCapabilities(headers: CapsuleList, count: usize, max_size: *u64, reset_type: *u32) callconv(.c) usize {
+    const r = capsule_apply.region orelse return @backingInt(Status.unsupported);
+    const checked = checkCapsules(headers, count);
+    if (checked != ok) return checked;
+    max_size.* = r.size + 4096;
+    reset_type.* = 0;
     return ok;
 }
 
@@ -1635,6 +1713,8 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         ._queryVariableInfo = &rt.queryVariableInfo,
         ._getTime = &getTime,
         ._setTime = &setTime,
+        ._updateCapsule = &updateCapsule,
+        ._queryCapsuleCapabilities = &queryCapsuleCapabilities,
     });
     rt.table.hdr = .{
         .signature = tables.RuntimeServices.signature,
@@ -1705,6 +1785,16 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         config_table[config_count] = .{
             .vendor_guid = ACPI_20_GUID,
             .vendor_table = @ptrFromInt(acpi_qemu.rsdp()),
+        };
+        config_count += 1;
+    }
+
+    // One ESRT entry for the firmware region that capsules write.
+    if (capsule_apply.region != null) {
+        setEsrt(capsule_apply.lastResult());
+        config_table[config_count] = .{
+            .vendor_guid = ESRT_GUID,
+            .vendor_table = @ptrCast(&esrt_table),
         };
         config_count += 1;
     }

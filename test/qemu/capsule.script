@@ -1,0 +1,22 @@
+# A capsule from the shell app: a bad one changes nothing, a good one is written and the ESRT shows it.
+timeout 60
+expect fs0:\>
+send capsuletest esrt
+expect esrt version 100 last 0 status 0
+send capsuletest query
+expect max 401000 reset 0
+send capsuletest bad
+expect [capsule] invalid_format version 0
+expect update invalid_parameter
+send capsuletest esrt
+expect esrt version 100 last 0 status 4
+send capsuletest good
+timeout 300
+expect [capsule] success version 100
+expect update success
+send reset -c
+timeout 60
+expect [var] cfi flash store @ 22000000
+expect fs0:\>
+send capsuletest esrt
+expect esrt version 100 last 100 status 0

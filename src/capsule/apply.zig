@@ -9,21 +9,14 @@ const console = @import("../console/console.zig");
 const cfi = @import("../flash/cfi.zig");
 const spi_nor = @import("../flash/spi_nor.zig");
 const var_store = @import("../var/store.zig");
+const rt_abi = @import("../var/rt_abi.zig");
 const uswid = @import("../uswid.zig");
 const format = @import("format.zig");
 const write = @import("write.zig");
 
 pub const Region = struct { base: usize, size: usize };
 
-/// The values are part of the SBI capsule call.
-pub const Efi = enum(u32) {
-    success = 0,
-    unsupported = 1,
-    invalid_parameter = 2,
-    access_denied = 3,
-    device_error = 4,
-    out_of_resources = 5,
-};
+pub const Efi = rt_abi.CapsuleEfi;
 
 pub const Outcome = struct { status: format.Status, efi: Efi, version: u32 };
 
@@ -151,7 +144,7 @@ fn writeRegion(image: []const u8) format.Status {
     }
 }
 
-const result_name = std.unicode.utf8ToUtf16LeStringLiteral("WeirCapsuleResult");
+pub const result_name = std.unicode.utf8ToUtf16LeStringLiteral("WeirCapsuleResult");
 const nv_bs: u32 = 0x3;
 
 /// Checks the capsule, then erases, programs and reads back the image.
@@ -180,16 +173,12 @@ fn finish(outcome: Outcome) Outcome {
     return outcome;
 }
 
-pub const LastResult = struct { version: u32, status: format.Status };
-
 /// The last stored result. No result gives version 0 and success.
-pub fn lastResult() LastResult {
+pub fn lastResult() format.LastResult {
     var data: [8]u8 = undefined;
     var size: usize = data.len;
     var attributes: u32 = 0;
-    const none: LastResult = .{ .version = 0, .status = .success };
-    if (var_store.get(result_name, &var_store.weir_guid, &attributes, &size, &data) != .success) return none;
-    if (size != data.len or attributes != nv_bs) return none;
-    const status = std.enums.fromInt(format.Status, std.mem.readInt(u32, data[4..8], .little)) orelse return none;
-    return .{ .version = std.mem.readInt(u32, data[0..4], .little), .status = status };
+    if (var_store.get(result_name, &var_store.weir_guid, &attributes, &size, &data) != .success)
+        return format.lastResultOf(0, &.{});
+    return format.lastResultOf(attributes, data[0..size]);
 }

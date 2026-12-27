@@ -160,6 +160,38 @@ at 0x108. The output of `fwupdtool` has the version of the build, for example:
 
 See [fwupd.md](fwupd.md) for the fields.
 
+### UEFI capsule
+
+`test/qemu/capsule.script` runs with a `-Ddtb` build of the QEMU `virt` tree.
+Its firmware writes capsules to a test region of the CFI flash, from 16 MiB to
+20 MiB, after the variable store. The `capsuletest` app holds the capsule of the
+main firmware of the same build. The script gives UpdateCapsule a capsule with a
+changed last byte and then the real capsule:
+
+```
+fs0:\> capsuletest bad
+[capsule] invalid_format version 0
+update invalid_parameter
+fs0:\> capsuletest esrt
+esrt version 100 last 0 status 4
+fs0:\> capsuletest good
+[capsule] success version 100
+update success
+```
+
+After a reset the ESRT shows the last attempt from `WeirCapsuleResult`. The main
+firmware on QEMU has no capsule region, so it has no ESRT.
+
+On a board with a `river-firmware` partition, boot Linux and read the ESRT
+entry that the kernel shows:
+
+```
+cat /sys/firmware/efi/esrt/entries/entry0/*
+```
+
+`fw_class` is the `tag-id` of the uSWID blob, `fw_type` is 1 and `fw_version`
+is the version of the firmware. Nobody has run this on hardware yet.
+
 ## Hardware
 
 The reference hardware is a River Creek V1 or Delta V1 SoC on a Digilent Arty

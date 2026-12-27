@@ -167,6 +167,39 @@ pub fn unpackCapsule(value: u64) CapsuleResult {
     return .{ .efi = @truncate(value >> 32), .status = @truncate(value) };
 }
 
+/// The EFI result of the capsule call. The values are part of the ABI.
+pub const CapsuleEfi = enum(u32) {
+    success = 0,
+    unsupported = 1,
+    invalid_parameter = 2,
+    access_denied = 3,
+    device_error = 4,
+    out_of_resources = 5,
+};
+
+/// The EFI status of a capsule call from its SBI error and value. M-mode
+/// refuses the call after ExitBootServices, and UpdateCapsule then gives
+/// unsupported, as the runtime table entry does.
+pub fn capsuleStatus(sbi_err: usize, value: u64) std.os.uefi.Status {
+    const Status = std.os.uefi.Status;
+    const err: isize = @bitCast(sbi_err);
+    switch (err) {
+        0 => {},
+        -2, -4 => return .unsupported,
+        -5 => return .invalid_parameter,
+        else => return .device_error,
+    }
+    const efi = std.enums.fromInt(CapsuleEfi, unpackCapsule(value).efi) orelse return .device_error;
+    return switch (efi) {
+        .success => Status.success,
+        .unsupported => .unsupported,
+        .invalid_parameter => .invalid_parameter,
+        .access_denied => .access_denied,
+        .device_error => .device_error,
+        .out_of_resources => .out_of_resources,
+    };
+}
+
 const testing = std.testing;
 
 const Fake = struct {
@@ -490,4 +523,28 @@ test "the capsule result packs the EFI result above the status" {
     try testing.expectEqual(@as(u64, 0x0000_0003_0000_0005), value);
     try testing.expectEqual(CapsuleResult{ .efi = 3, .status = 5 }, unpackCapsule(value));
     try testing.expectEqual(CapsuleResult{ .efi = 0xffff_ffff, .status = 0xffff_ffff }, unpackCapsule(~@as(u64, 0)));
+}
+
+test "a capsule call result gives its EFI status" {
+    const Status = std.os.uefi.Status;
+    try testing.expectEqual(Status.success, capsuleStatus(0, packCapsule(.{ .efi = 0, .status = 0 })));
+    try testing.expectEqual(Status.unsupported, capsuleStatus(0, packCapsule(.{ .efi = 1, .status = 1 })));
+    try testing.expectEqual(Status.invalid_parameter, capsuleStatus(0, packCapsule(.{ .efi = 2, .status = 4 })));
+    try testing.expectEqual(Status.access_denied, capsuleStatus(0, packCapsule(.{ .efi = 3, .status = 5 })));
+    try testing.expectEqual(Status.device_error, capsuleStatus(0, packCapsule(.{ .efi = 4, .status = 1 })));
+    try testing.expectEqual(Status.out_of_resources, capsuleStatus(0, packCapsule(.{ .efi = 5, .status = 2 })));
+    try testing.expectEqual(Status.device_error, capsuleStatus(0, packCapsule(.{ .efi = 6, .status = 0 })));
+}
+
+test "an SBI error of the capsule call gives its EFI status" {
+    const Status = std.os.uefi.Status;
+    const err = struct {
+        fn code(v: isize) usize {
+            return @bitCast(v);
+        }
+    }.code;
+    try testing.expectEqual(Status.unsupported, capsuleStatus(err(-4), 0));
+    try testing.expectEqual(Status.unsupported, capsuleStatus(err(-2), 0));
+    try testing.expectEqual(Status.invalid_parameter, capsuleStatus(err(-5), 0));
+    try testing.expectEqual(Status.device_error, capsuleStatus(err(-1), 0));
 }
