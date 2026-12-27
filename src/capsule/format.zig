@@ -271,9 +271,55 @@ test "every prefix of a good capsule is rejected without a crash" {
     var ib: [0x400]u8 = undefined;
     var cb: [0x600]u8 = undefined;
     const c = build(&cb, test_class, packedImage(&ib, test_tag), test_version);
+    var mb: [0x600]u8 = undefined;
     for (0..c.len) |n| {
-        if (check(c[0..n], test_target)) |_| return error.TestUnexpectedResult else |_| {}
+        const m = mb[0..c.len];
+        @memcpy(m, c);
+        std.mem.writeInt(u32, m[24..28], @intCast(n), .little);
+        try std.testing.expect(std.meta.isError(check(m[0..n], test_target)));
     }
+}
+
+test "huge header size and item offset are rejected" {
+    var ib: [0x400]u8 = undefined;
+    var cb: [0x600]u8 = undefined;
+    const c = build(&cb, test_class, packedImage(&ib, test_tag), test_version);
+    var mb: [0x600]u8 = undefined;
+    const m = mb[0..c.len];
+
+    @memcpy(m, c);
+    std.mem.writeInt(u32, m[16..20], 0xffffffff, .little);
+    try std.testing.expectError(error.InvalidFormat, check(m, test_target));
+
+    for ([_]u64{ 0xffff_ffff_ffff_fff0, 0xffffffff, 8 }) |item| {
+        @memcpy(m, c);
+        std.mem.writeInt(u64, m[Offsets.fmp + 8 ..][0..8], item, .little);
+        try std.testing.expectError(error.InvalidFormat, check(m, test_target));
+    }
+
+    @memcpy(m, c);
+    const fmp_len = c.len - Offsets.fmp;
+    std.mem.writeInt(u64, m[Offsets.fmp + 8 ..][0..8], fmp_len - image_header_len + 1, .little);
+    try std.testing.expectError(error.InvalidFormat, check(m, test_target));
+
+    @memcpy(m, c);
+    std.mem.writeInt(u32, m[Offsets.ih + 24 ..][0..4], 8, .little);
+    try std.testing.expectError(error.InvalidFormat, check(m, test_target));
+}
+
+test "a packed image shorter than its header is invalid format" {
+    var cb: [0x600]u8 = undefined;
+    const c = build(&cb, test_class, "WEIR", test_version);
+    try std.testing.expectError(error.InvalidFormat, check(c, test_target));
+}
+
+test "a capsule without the uSWID magic is the wrong board" {
+    var ib: [0x400]u8 = undefined;
+    const image = packedImage(&ib, test_tag);
+    @memset(ib[uswid_offset..][0..16], 0);
+    var cb: [0x600]u8 = undefined;
+    const c = build(&cb, test_class, image, test_version);
+    try std.testing.expectError(error.WrongBoard, check(c, test_target));
 }
 
 test "errors give the ESRT status" {
