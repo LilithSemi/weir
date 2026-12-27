@@ -441,6 +441,7 @@ pub fn build(b: *std.Build) void {
         "apps/common/devpath.zig",
         "apps/fwsetup/model.zig",
         "apps/fwsetup/smbios.zig",
+        "apps/fwsetup/text.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",
