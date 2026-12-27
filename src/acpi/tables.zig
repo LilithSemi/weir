@@ -37,21 +37,22 @@ fn store(buf: []u8, off: usize, value: anytype) void {
 
 /// Build the RHCT body into `buf`: the hart timebase, then an ISA-string node,
 /// an MMU node (the paging scheme the OS needs before it can enable paging), and
-/// a hart-info node that names both. Returns the used bytes.
-pub fn rhct(buf: []u8, timebase: u64, isa: []const u8, mmu_type: u8) []const u8 {
+/// one hart-info node for each UID in `uids` that names both. Each UID must
+/// match the MADT RINTC UID of its hart. Returns the used bytes.
+pub fn rhct(buf: []u8, timebase: u64, isa: []const u8, mmu_type: u8, uids: []const u32) []const u8 {
     const isa_len = isa.len + 1; // with the NUL terminator
     const isa_node_len = std.mem.alignForward(usize, @sizeOf(structs.RhctIsaNode) + isa_len, 2);
     const isa_off = @sizeOf(structs.RhctBody);
     const mmu_off = isa_off + isa_node_len;
     const hart_off = mmu_off + @sizeOf(structs.RhctMmuNode);
-    const len = hart_off + @sizeOf(structs.RhctHartInfo);
+    const len = hart_off + uids.len * @sizeOf(structs.RhctHartInfo);
     std.debug.assert(buf.len >= len);
     const body = buf[0..len];
     @memset(body, 0);
 
     store(body, 0, structs.RhctBody{
         .timebase_hz = timebase,
-        .node_count = 3,
+        .node_count = @intCast(2 + uids.len),
         .node_offset = structs.sdt_header_len + isa_off,
     });
     store(body, isa_off, structs.RhctIsaNode{
@@ -60,13 +61,15 @@ pub fn rhct(buf: []u8, timebase: u64, isa: []const u8, mmu_type: u8) []const u8 
     });
     @memcpy(body[isa_off + @sizeOf(structs.RhctIsaNode) ..][0..isa.len], isa);
     store(body, mmu_off, structs.RhctMmuNode{ .mmu_type = mmu_type });
-    store(body, hart_off, structs.RhctHartInfo{
-        .uid = 0,
-        .offsets = .{
-            @intCast(structs.sdt_header_len + isa_off),
-            @intCast(structs.sdt_header_len + mmu_off),
-        },
-    });
+    for (uids, 0..) |uid, n| {
+        store(body, hart_off + n * @sizeOf(structs.RhctHartInfo), structs.RhctHartInfo{
+            .uid = uid,
+            .offsets = .{
+                @intCast(structs.sdt_header_len + isa_off),
+                @intCast(structs.sdt_header_len + mmu_off),
+            },
+        });
+    }
     return body;
 }
 
@@ -88,7 +91,7 @@ test "the SPCR body of a UART with 4 byte registers has dword access" {
 
 test "the RHCT body holds an ISA node, an MMU node and a hart node that names both" {
     var buf: [512]u8 = undefined;
-    const body = rhct(&buf, 10_000_000, "rv64imac", 0);
+    const body = rhct(&buf, 10_000_000, "rv64imac", 0, &.{0});
     try std.testing.expectEqualSlices(u8, &.{
         // flags, time base, node count, offset of the first node
         0x00, 0x00, 0x00, 0x00, 0x80, 0x96, 0x98, 0x00, 0x00, 0x00,
@@ -108,11 +111,26 @@ test "the RHCT body holds an ISA node, an MMU node and a hart node that names bo
 
 test "an ISA node that is already even gets no pad" {
     var buf: [512]u8 = undefined;
-    const body = rhct(&buf, 1, "rv64ima", 1);
+    const body = rhct(&buf, 1, "rv64ima", 1, &.{0});
     // Node length: 8 header bytes + 7 characters + NUL = 16, already even.
     try std.testing.expectEqual(@as(u16, 16), std.mem.readInt(u16, body[22..24], .little));
     try std.testing.expectEqual(@as(usize, 20 + 16 + 8 + 20), body.len);
     try std.testing.expectEqual(@as(u8, 1), body[20 + 16 + 7]); // MMU type: Sv48
+}
+
+test "the RHCT body has one hart node for each hart, all naming the same nodes" {
+    var buf: [512]u8 = undefined;
+    const body = rhct(&buf, 1, "rv64ima", 0, &.{ 0, 1 });
+    const hart_off = 20 + 16 + 8;
+    const info_len = @sizeOf(structs.RhctHartInfo);
+    try std.testing.expectEqual(@as(usize, hart_off + 2 * info_len), body.len);
+    try std.testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, body[12..16], .little));
+    for (0..2) |n| {
+        const node = body[hart_off + n * info_len ..][0..info_len];
+        try std.testing.expectEqual(@as(u16, 0xffff), std.mem.readInt(u16, node[0..2], .little));
+        try std.testing.expectEqual(@as(u32, @intCast(n)), std.mem.readInt(u32, node[8..12], .little));
+        try std.testing.expectEqualSlices(u8, body[hart_off..][12..20], node[12..20]);
+    }
 }
 
 test "the BGRT body names a BMP that is on the screen" {

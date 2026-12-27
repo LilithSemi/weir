@@ -15,6 +15,7 @@ const qemu = @import("qemu.zig");
 const aml = @import("aml.zig");
 const madt = @import("madt.zig");
 const tables = @import("tables.zig");
+const structs = @import("structs.zig");
 const conduit = @import("conduit");
 const early_display = @import("../display/early.zig");
 
@@ -61,6 +62,14 @@ const madt_harts: [soc.hart_count]madt.Hart = blk: {
         .uid = @intCast(i),
         .context = madt.supervisorContext(&plic_contexts_arr, hart),
     };
+    break :blk arr;
+};
+
+// The RHCT hart nodes use the same UIDs as the RINTCs, so the OS finds the
+// ISA of each hart.
+const rhct_uids: [soc.hart_count]u32 = blk: {
+    var arr: [soc.hart_count]u32 = undefined;
+    for (madt_harts, 0..) |h, i| arr[i] = h.uid;
     break :blk arr;
 };
 
@@ -224,8 +233,8 @@ fn build(dsdt: ?[]const u8) !void {
     // in ACPI mode: MADT (harts + PLIC), RHCT (hart ISA/timebase), and SPCR (the
     // console). Without these an OS that sees the RSDP finds no CPUs and hangs.
     const madt_phys = try b.addTable("APIC", madtBody(), madt.revision);
-    var rhct_buf: [512]u8 = undefined;
-    const rhct = tables.rhct(&rhct_buf, soc.timebase_hz, soc.cpu_isa, soc.mmu_type);
+    var rhct_buf: [512 + soc.hart_count * @sizeOf(structs.RhctHartInfo)]u8 = undefined;
+    const rhct = tables.rhct(&rhct_buf, soc.timebase_hz, soc.cpu_isa, soc.mmu_type, &rhct_uids);
     const rhct_phys = try b.addTable("RHCT", rhct, 1);
     const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
     const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
