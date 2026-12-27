@@ -102,6 +102,9 @@ ESC go back to the firmware. With changes not saved, they ask first.
 
 The app always shows its menu as text on the console.
 
+With a GOP, the app also draws the menu on the screen with Phantom. The two
+views show the same menu, and the keys from the console drive both.
+
 ## The shell
 
 At start, the shell runs `\startup.nsh` of the apps volume. Then it runs

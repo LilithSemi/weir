@@ -9,12 +9,14 @@
 //!   sendUntil <hex> <text>
 //!                   write the bytes again every 10 ms until the text arrives. <hex> is one or more bytes, such as 1b5b32347e for F12
 //!   exited          wait until QEMU closes its output
-//!   timeout <s>     set the timeout of the next expect, the default is 30
+//!   timeout <s>     set the timeout of the next command that waits, the default is 30
 //!   absent <text>   fail when the text comes before the next expect matches
 //!   screendump <path>
 //!                   save the QEMU screen as a PPM file and keep it for pixel. A relative path is relative to a temp directory that the tool removes on exit
 //!   pixel <x> <y> <rrggbb>
 //!                   fail unless the last screendump has this color at this position. Both commands need a graphics device such as `-device virtio-gpu-device`
+//!   waitPixel <x> <y> <rrggbb>
+//!                   take a screendump again until it has this color at this position, or fail at the timeout. The image stays for pixel
 //! A line that starts with `#` is a comment.
 //!
 //! On a failed expect the tool prints the last 2 KiB of output and exits 1.
@@ -27,6 +29,7 @@ const default_timeout_s: i64 = 30;
 const output_limit = 4 * 1024 * 1024;
 const tail_len = 2048;
 const retry_ms = 10;
+const pixel_retry_ms = 250;
 const reason_timeout = "timeout waiting for";
 const path_max = 512;
 // "/qemu_console-" plus 16 hex digits plus "/qmp.sock".
@@ -120,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
 fn hasScreendump(script: []const u8) bool {
     var lines = std.mem.splitScalar(u8, script, '\n');
     while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "screendump ")) return true;
+        if (std.mem.startsWith(u8, line, "screendump ") or std.mem.startsWith(u8, line, "waitPixel ")) return true;
     }
     return false;
 }
@@ -219,6 +222,28 @@ fn runScript(
             if (screen.checkPixel(line["pixel ".len..])) |reason| {
                 failure.* = .{ .reason = "pixel check failed", .expected = reason };
                 return;
+            }
+        } else if (std.mem.startsWith(u8, line, "waitPixel ")) {
+            const args = line["waitPixel ".len..];
+            const deadline: Io.Timeout = (Io.Timeout{ .duration = .{
+                .raw = .fromSeconds(timeout_s),
+                .clock = .awake,
+            } }).toDeadline(io);
+            timeout_s = default_timeout_s;
+            while (true) {
+                if (screen.dump("wait.ppm")) |reason| {
+                    failure.* = .{ .reason = "screendump failed", .expected = reason };
+                    return;
+                }
+                const reason = screen.checkPixel(args) orelse break;
+                if (deadline.deadline.durationFromNow(io).raw.nanoseconds <= 0) {
+                    failure.* = .{ .reason = "pixel check failed", .expected = reason };
+                    return;
+                }
+                io.sleep(.fromMilliseconds(pixel_retry_ms), .awake) catch {
+                    failure.* = .{ .reason = "cancelled", .expected = line };
+                    return;
+                };
             }
         } else if (std.mem.startsWith(u8, line, "absent ")) {
             absent = line["absent ".len..];

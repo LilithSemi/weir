@@ -16,6 +16,10 @@
             .url = "git+https://git.lilithsemi.com/LilithSemi/uefi.zig#0c214ac747a1056141856766101571a3fecabcda",
             .hash = "uefi-0.1.0-1okz4WGpAQB4Wg27Zv2uj1wUVxxk5a9CLxbhK9i6jpfE",
         },
+        .phantom = .{
+            .url = "git+https://git.lilithsemi.com/PhantomUI/phantom#bc854a6bdb93c27c469192ed24e2f4925c0f6f8a",
+            .hash = "phantom-0.1.0-HsUDTJrVUAAzcpdIkiYwqfYwQU11FuT-0Q0IK6AM-T2b",
+        },
     },
     .paths = .{""},
 }

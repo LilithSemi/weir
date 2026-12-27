@@ -1,0 +1,16 @@
+# With a GOP, Weir Setup draws with Phantom, and the text view stays on the
+# console. The screen is black until the first Phantom frame, and then the
+# sidebar has the theme color at 4,4.
+timeout 180
+expect fs0:\>
+send reset -c
+sendUntil 1b4f51 [boot] F2 is waiting, setup goes first
+expect Weir Setup
+expect   Firmware:
+timeout 300
+waitPixel 4 4 16161e
+byte 09
+expect [Boot]
+byte 1b
+timeout 120
+expect fs0:\>

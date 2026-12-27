@@ -1,4 +1,5 @@
 const std = @import("std");
+const phantom = @import("phantom");
 
 const DEFAULT_RAM_BASE: u64 = 0x80000000;
 
@@ -287,11 +288,29 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseSmall,
         }),
     };
+    // Weir Setup draws with Phantom, which gives the app its own uefi import.
+    const phantom_dep = b.dependency("phantom", .{ .target = app_target, .optimize = .ReleaseSmall });
+    const fwsetup_efi = phantom.addUefiApp(b, phantom_dep, .{
+        .id = "fwsetup",
+        .name = .{ .default = "Weir Setup" },
+        .summary = .{ .default = "Weir firmware setup" },
+        .description = .{ .default = "System facts, boot options and timeout of the Weir firmware." },
+        .categories = &.{.utility},
+        .developer = "Lilith Semiconductor",
+        .license = "Apache-2.0",
+        .target = app_target,
+        .optimize = .ReleaseSmall,
+        .uefi_entry = .{ .own_main = b.path("apps/fwsetup/main.zig") },
+        .imports = &.{.{ .name = "load_option", .module = app_build.load_option }},
+    }).efi;
     {
         for (app_names) |name| {
             if (name.len == 0) continue;
             const efi_name = b.fmt("{s}.efi", .{name});
-            const efi = app_build.efi(b, name, b.path(b.fmt("apps/{s}/main.zig", .{name})));
+            const efi = if (std.mem.eql(u8, name, "fwsetup"))
+                fwsetup_efi
+            else
+                app_build.efi(b, name, b.path(b.fmt("apps/{s}/main.zig", .{name})));
             pack_apps.addArg(b.fmt("EFI\\apps\\{s}", .{efi_name}));
             pack_apps.addFileArg(efi);
             const install_app = b.addInstallFileWithDir(efi, .{ .custom = "apps" }, efi_name);
@@ -810,7 +829,6 @@ pub fn build(b: *std.Build) void {
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, false);
     // fwsetup.script: the variable store with the Weir Shell, vartest, argtest
     // and the setup app.
-    const fwsetup_efi = app_build.efi(b, "fwsetup", b.path("apps/fwsetup/main.zig"));
     const setup_pack = b.addRunArtifact(appfs_pack);
     const setup_apps = setup_pack.addOutputFileArg("weir-setup-test.img");
     setup_pack.addArg("EFI\\apps\\argtest.efi");
@@ -822,7 +840,7 @@ pub fn build(b: *std.Build) void {
     setup_pack.addArg("EFI\\apps\\vartest.efi");
     setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, false);
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script" };
     // A tree with an APLIC runs aia.script and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {
         .cwd_relative => |path| blk: {
@@ -856,7 +874,7 @@ pub fn build(b: *std.Build) void {
             if (uses_vars and !(disk_tools and dtb_path != null)) {
                 continue;
             }
-            const firmware = if (std.mem.eql(u8, name, "fwsetup.script"))
+            const firmware = if (std.mem.eql(u8, name, "fwsetup.script") or std.mem.eql(u8, name, "fwsetup_gpu.script"))
                 setup_bin
             else if (uses_vars)
                 vars_bin
@@ -908,7 +926,7 @@ pub fn build(b: *std.Build) void {
                 run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", img);
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
-            if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "image.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
+            if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "image.script") or std.mem.eql(u8, name, "fwsetup_gpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-device" });
             if (std.mem.eql(u8, name, "pcigpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-pci" });
             if (std.mem.eql(u8, name, "smp.script")) run_script.addArgs(&.{ "-smp", "2" });
             if (std.mem.eql(u8, name, "aia.script")) run_script.addArgs(&.{ "-machine", "virt,aia=aplic-imsic", "-cpu", "rv64,smaia=true,ssaia=true,smstateen=true" });

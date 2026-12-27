@@ -48,11 +48,17 @@ fn write(out: *std.Io.Writer, m: *const Model) std.Io.Writer.Error!void {
         },
     }
     try out.writeAll("\n");
-    try out.writeAll(if (m.confirm) "Unsaved changes. Enter leaves without saving, ESC stays.\n" else switch (m.page) {
-        .info => "Tab: next page, ESC: leave\n",
-        .boot => "Up/Down: select, Enter: on/off, +/-: move, N: boot next, 0-9: timeout, Tab: next page\n",
-        .exit => "Up/Down: select, Enter: do it, Tab: next page\n",
-    });
+    try out.print("{s}\n", .{if (m.confirm) confirm_hint else hint(m.page)});
+}
+
+pub const confirm_hint = "Unsaved changes. Enter leaves without saving, ESC stays.";
+
+pub fn hint(page: model.Page) []const u8 {
+    return switch (page) {
+        .info => "Tab: next page, ESC: leave",
+        .boot => "Up/Down: select, Enter: on/off, +/-: move, N: boot next, 0-9: timeout, Tab: next page",
+        .exit => "Up/Down: select, Enter: do it, Tab: next page",
+    };
 }
 
 // Writes the text with control bytes as "?".

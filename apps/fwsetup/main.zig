@@ -1,5 +1,6 @@
 //! Weir Setup. It shows the system facts and edits the boot options and the
-//! timeout. The text view is on the console at all times.
+//! timeout. The text view is on the console at all times. With a GOP, the app
+//! also draws the menu with Phantom.
 
 const std = @import("std");
 const uefi = @import("uefi");
@@ -7,9 +8,14 @@ const load_option = @import("load_option");
 const model = @import("model.zig");
 const text = @import("text.zig");
 const smbios = model.smbios;
+const phantom = @import("phantom");
+const ui = @import("ui.zig");
 
 pub const std_options = uefi.std_options;
 pub const panic = uefi.panic;
+// The firmware gives no threads and no files.
+pub const std_options_debug_threaded_io: ?*std.Io.Threaded = null;
+pub const std_options_debug_io: std.Io = std.Io.failing;
 
 const efi = std.os.uefi;
 const Status = efi.Status;
@@ -38,7 +44,46 @@ pub fn main() Status {
     state.info = systemInfo();
     state.load(store(st.runtime_services));
     text.draw(out, &state);
-    return runText(out, bs, con_in, st.runtime_services);
+    key_ctx = .{ .out = out, .rs = st.runtime_services };
+    phantom.Uefi.run(efi.pool_allocator, ui.root(&state), .{
+        .title = "Weir Setup",
+        .app_id = "fwsetup",
+        .on_key = onKey,
+        .on_key_ctx = &key_ctx,
+    }) catch |err| {
+        if (err != error.NoGraphicsOutput) out.print("fwsetup: no graphics, {t}\n", .{err}) catch {};
+        return runText(out, bs, con_in, st.runtime_services);
+    };
+    return .success;
+}
+
+const KeyCtx = struct { out: *std.Io.Writer, rs: *RuntimeServices };
+var key_ctx: KeyCtx = undefined;
+
+/// Takes every key, so the model holds the only cursor and the widgets get none.
+fn onKey(ctx: ?*anyopaque, event: phantom.input.KeyEvent) phantom.uefi.KeyVerdict {
+    const c: *KeyCtx = @ptrCast(@alignCast(ctx.?));
+    if (event.action != .press) return .handled;
+    const key = keyFromEvent(event) orelse return .handled;
+    return if (apply(c.out, c.rs, key)) .quit else .handled;
+}
+
+pub fn keyFromEvent(event: phantom.input.KeyEvent) ?model.Key {
+    return switch (event.keysym) {
+        .up => .up,
+        .down => .down,
+        .left => .left,
+        .right => .right,
+        .enter => .enter,
+        .escape => .escape,
+        .tab => .tab,
+        .backspace => .backspace,
+        else => {
+            const t = event.text orelse return null;
+            if (t.len != 1 or t[0] < 0x20 or t[0] > 0x7e) return null;
+            return .{ .char = t[0] };
+        },
+    };
 }
 
 /// Reads keys from the console until the user leaves or saves.
