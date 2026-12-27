@@ -27,6 +27,9 @@ These build options fill the volume:
 | `-Dapp-files=PATH` | Add a prebuilt EFI file as `\EFI\apps\<file name>`. Give the option again for each file. |
 | `-Dstartup-nsh=PATH` | Add a file as `\startup.nsh`. The Weir Shell runs it at start. |
 
+The apps build for the `-Dcpu` features. With no `f` and `d`, as in
+`-Dcpu=baseline-f-d`, they use soft float. The firmware itself never uses the FPU.
+
 When the volume is empty, the image has no apps volume and no Weir Shell. The
 build also installs each in-tree app to `zig-out/apps`.
 

@@ -258,7 +258,16 @@ pub fn build(b: *std.Build) void {
     var app_count: usize = 0;
     // Zig cannot link a riscv64 PE. The apps link as a static PIE in ELF form,
     // and elf2efi writes the PE.
-    const app_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .uefi, .ofmt = .elf });
+    // The apps take the -Dcpu features as given. A cpu with no f and d gives
+    // soft float apps.
+    var app_query = std.Build.parseTargetQuery(.{
+        .arch_os_abi = "riscv64-uefi",
+        .cpu_features = mcpu,
+    }) catch |err| switch (err) {
+        error.ParseFailed => std.process.exit(1),
+    };
+    app_query.ofmt = .elf;
+    const app_target = b.resolveTargetQuery(app_query);
     const uefi_dep = b.dependency("uefi", .{
         .target = app_target,
         .optimize = .ReleaseSmall,
