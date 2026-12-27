@@ -56,15 +56,21 @@ const AppBuild = struct {
     }
 };
 
-/// Builds the firmware of `mod` with `apps` as its apps volume. With
-/// `guard_selftest`, the firmware also tests guarded MMIO at boot.
+const TestFlags = struct {
+    /// The firmware also tests guarded MMIO at boot.
+    guard_selftest: bool = false,
+    /// Capsules go to a test region of the CFI variable bank.
+    capsule_test_region: bool = false,
+};
+
+/// Builds the firmware of `mod` with `apps` as its apps volume.
 fn testFirmware(
     b: *std.Build,
     mod: *std.Build.Module,
     ld: std.Build.LazyPath,
     name: []const u8,
     apps: std.Build.LazyPath,
-    guard_selftest: bool,
+    flags: TestFlags,
 ) *std.Build.Step.ObjCopy {
     const test_mod = b.createModule(.{
         .root_source_file = mod.root_source_file,
@@ -74,15 +80,22 @@ fn testFirmware(
     });
     var imports = mod.import_table.iterator();
     while (imports.next()) |entry| {
-        const replaced = std.mem.eql(u8, entry.key_ptr.*, "weir_apps") or
-            (guard_selftest and std.mem.eql(u8, entry.key_ptr.*, "pci_options"));
-        if (!replaced) test_mod.addImport(entry.key_ptr.*, entry.value_ptr.*);
+        const key = entry.key_ptr.*;
+        const replaced = std.mem.eql(u8, key, "weir_apps") or
+            (flags.guard_selftest and std.mem.eql(u8, key, "pci_options")) or
+            (flags.capsule_test_region and std.mem.eql(u8, key, "capsule_options"));
+        if (!replaced) test_mod.addImport(key, entry.value_ptr.*);
     }
     test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
-    if (guard_selftest) {
+    if (flags.guard_selftest) {
         const pci_options = b.addOptions();
         pci_options.addOption(bool, "guard_selftest", true);
         test_mod.addOptions("pci_options", pci_options);
+    }
+    if (flags.capsule_test_region) {
+        const capsule_options = b.addOptions();
+        capsule_options.addOption(bool, "test_region", false);
+        test_mod.addOptions("capsule_options", capsule_options);
     }
     const exe = b.addExecutable(.{ .name = name, .root_module = test_mod });
     exe.entry = .{ .symbol_name = "_start" };
@@ -357,6 +370,9 @@ pub fn build(b: *std.Build) void {
     const pci_options = b.addOptions();
     pci_options.addOption(bool, "guard_selftest", false);
     mod.addOptions("pci_options", pci_options);
+    const capsule_options = b.addOptions();
+    capsule_options.addOption(bool, "test_region", false);
+    mod.addOptions("capsule_options", capsule_options);
 
     const conduit_dep = b.dependency("conduit", .{
         .target = target,
@@ -511,6 +527,7 @@ pub fn build(b: *std.Build) void {
         "src/boot/load_option.zig",
         "src/boot/order.zig",
         "src/capsule/format.zig",
+        "src/capsule/write.zig",
         "src/rcp/proto.zig",
         "src/uefi/keys.zig",
         "src/display/bmp.zig",
@@ -738,7 +755,7 @@ pub fn build(b: *std.Build) void {
     return_pack.addFileArg(app_build.efi(b, "return_shell", b.path("test/qemu/return_shell.zig")));
     return_pack.addArg("EFI\\apps\\argtest.efi");
     return_pack.addFileArg(argtest_efi);
-    const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps, false);
+    const return_bin = testFirmware(b, mod, main_ld, "weir-return-test", return_apps, .{});
 
     // apps.script, services.script and zurl.script: the Weir Shell, argtest and
     // a startup.nsh.
@@ -757,7 +774,7 @@ pub fn build(b: *std.Build) void {
         apps_pack.addArg("EFI\\apps\\zurl.efi");
         apps_pack.addFileArg(.{ .cwd_relative = p });
     }
-    const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps, false);
+    const apps_bin = testFirmware(b, mod, main_ld, "weir-apps-test", apps_apps, .{});
 
     // gpu.script: the Weir Shell and goptest on a virtio-gpu.
     const gpu_pack = b.addRunArtifact(appfs_pack);
@@ -766,9 +783,9 @@ pub fn build(b: *std.Build) void {
     gpu_pack.addFileArg(test_shell_efi);
     gpu_pack.addArg("EFI\\apps\\goptest.efi");
     gpu_pack.addFileArg(app_build.efi(b, "goptest", b.path("apps/goptest/main.zig")));
-    const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps, false);
+    const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps, .{});
     // pci_guard.script: the gpu test apps, and the guard selftest in M-mode and S-mode.
-    const pci_bin = testFirmware(b, mod, main_ld, "weir-pci-test", gpu_apps, true);
+    const pci_bin = testFirmware(b, mod, main_ld, "weir-pci-test", gpu_apps, .{ .guard_selftest = true });
 
     // disk.script and gpt.script: a FAT disk with no partition table, and a
     // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
@@ -865,7 +882,7 @@ pub fn build(b: *std.Build) void {
     vars_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     vars_pack.addArg("EFI\\apps\\bootmgr.efi");
     vars_pack.addFileArg(app_build.efi(b, "bootmgr", b.path("apps/bootmgr/main.zig")));
-    const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, false);
+    const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, .{ .capsule_test_region = true });
     // fwsetup.script: the variable store with the Weir Shell, vartest, argtest
     // and the setup app.
     const setup_pack = b.addRunArtifact(appfs_pack);
@@ -878,7 +895,7 @@ pub fn build(b: *std.Build) void {
     setup_pack.addFileArg(test_shell_efi);
     setup_pack.addArg("EFI\\apps\\vartest.efi");
     setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
-    const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, false);
+    const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, .{});
     const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script" };
     // A tree with an APLIC runs aia.script and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {

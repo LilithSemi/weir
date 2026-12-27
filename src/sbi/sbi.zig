@@ -4,7 +4,10 @@
 //! functions needed for early bring-up. The trap handler routes ecalls here.
 //! Weir grows toward a full OpenSBI equivalent as S-mode payloads land.
 
+const std = @import("std");
 const console = @import("../console/console.zig");
+const capsule = @import("../capsule/apply.zig");
+const mem = @import("../mem.zig");
 const csr = @import("../arch/riscv/csr.zig");
 const cpu = @import("../arch/riscv/cpu.zig");
 const clint = @import("../arch/riscv/clint.zig");
@@ -220,8 +223,25 @@ fn vendor(fid: usize, args: [6]usize) Ret {
             mode.delegateAccessFaults();
             return .{};
         },
+        rt_abi.fid_capsule => capsuleCall(args[0], args[1]),
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };
+}
+
+/// The capsule must be in the RAM above the firmware. The result also writes a
+/// variable, so the call takes the variable store lock.
+fn capsuleCall(addr: usize, len: usize) Ret {
+    const r = capsule.region orelse return capsuleRet(capsule.apply(&.{}));
+    const end = std.math.add(usize, addr, len) catch return .{ .err = SBI_ERR_INVALID_ADDRESS };
+    if (addr < mem.fw_reserved_end or end > mem.ram_end or len > r.size + 4096)
+        return .{ .err = SBI_ERR_INVALID_ADDRESS };
+    if (!vars.take()) return .{ .err = SBI_ERR_DENIED };
+    defer vars.release();
+    return capsuleRet(capsule.apply(@as([*]const u8, @ptrFromInt(addr))[0..len]));
+}
+
+fn capsuleRet(outcome: capsule.Outcome) Ret {
+    return .{ .val = rt_abi.packCapsule(.{ .efi = @backingInt(outcome.efi), .status = @backingInt(outcome.status) }) };
 }
 
 /// Legacy console_getchar. The legacy ABI returns the byte in a0, which is

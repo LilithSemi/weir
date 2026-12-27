@@ -16,13 +16,20 @@ pub fn supported() bool {
     return store.available();
 }
 
+/// Takes the variable store for one call on this hart. False when another hart has it.
+pub fn take() bool {
+    return @cmpxchgStrong(u8, &busy, 0, 1, .acquire, .monotonic) == null;
+}
+
+pub fn release() void {
+    @atomicStore(u8, &busy, 0, .release);
+}
+
 pub fn call(addr: usize) sbi.Ret {
     if (!store.available()) return .{ .err = sbi.SBI_ERR_NOT_SUPPORTED };
     if (addr != blockAddress()) return .{ .err = sbi.SBI_ERR_INVALID_ADDRESS };
-    if (@cmpxchgStrong(u8, &busy, 0, 1, .acquire, .monotonic) != null) {
-        return .{ .err = sbi.SBI_ERR_DENIED };
-    }
-    defer @atomicStore(u8, &busy, 0, .release);
+    if (!take()) return .{ .err = sbi.SBI_ERR_DENIED };
+    defer release();
     rt_abi.execute(store, &rt.block);
     return .{};
 }

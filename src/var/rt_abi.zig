@@ -8,6 +8,9 @@ pub const fid_call: usize = 0;
 pub const fid_image_returned: usize = 1;
 /// ExitBootServices ran. M-mode gives load and store access faults back to S-mode.
 pub const fid_exit_boot_services: usize = 2;
+/// Apply a capsule. a0 holds its physical address and a1 its length. The value
+/// that comes back holds the EFI result and the ESRT status, see packCapsule.
+pub const fid_capsule: usize = 3;
 
 pub const max_name_units = 256;
 pub const max_data_len = 32 * 1024;
@@ -151,6 +154,17 @@ fn query(comptime S: type, req: *Request) Result {
 fn seal(comptime S: type) Result {
     S.seal();
     return .success;
+}
+
+pub const CapsuleResult = struct { efi: u32, status: u32 };
+
+/// The EFI result is in the high 32 bits and the ESRT status in the low 32 bits.
+pub fn packCapsule(result: CapsuleResult) u64 {
+    return @as(u64, result.efi) << 32 | result.status;
+}
+
+pub fn unpackCapsule(value: u64) CapsuleResult {
+    return .{ .efi = @truncate(value >> 32), .status = @truncate(value) };
 }
 
 const testing = std.testing;
@@ -469,4 +483,11 @@ test "terminateName changes nothing when the name has no terminator in name_size
         break :blk e;
     };
     try testing.expectEqualSlices(u16, &expected, &name);
+}
+
+test "the capsule result packs the EFI result above the status" {
+    const value = packCapsule(.{ .efi = 3, .status = 5 });
+    try testing.expectEqual(@as(u64, 0x0000_0003_0000_0005), value);
+    try testing.expectEqual(CapsuleResult{ .efi = 3, .status = 5 }, unpackCapsule(value));
+    try testing.expectEqual(CapsuleResult{ .efi = 0xffff_ffff, .status = 0xffff_ffff }, unpackCapsule(~@as(u64, 0)));
 }
