@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
         try files.append(arena, .{ .path = try arena.dupe(u8, path), .data = data });
     }
 
-    const image = try format.pack(gpa, files.items, .{ .compress = false });
+    const image = try format.pack(gpa, files.items, .{ .compress = true });
     defer gpa.free(image);
 
     const out = try std.Io.Dir.cwd().createFile(io, out_path, .{});

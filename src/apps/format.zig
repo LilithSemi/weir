@@ -114,14 +114,6 @@ pub const Volume = struct {
         return null;
     }
 
-    /// The bytes of the file at `path`, or null when it is missing or
-    /// deflated.
-    pub fn find(v: Volume, path: []const u8) ?[]const u8 {
-        const ref = v.lookup(path) orelse return null;
-        if (ref.deflate) return null;
-        return ref.stored;
-    }
-
     /// True when a file lies inside `path`. The empty path is the root.
     pub fn isDir(v: Volume, path: []const u8) bool {
         const dir = trimDir(path);
@@ -267,15 +259,21 @@ fn deflate(arena: std.mem.Allocator, data: []const u8) ![]const u8 {
     return out.written();
 }
 
+/// The state of `inflate`: the history window and the decoder tables. It is
+/// more than 64 KiB, so keep it out of the stack.
+pub const Inflater = struct {
+    window: [flate.max_window_len]u8,
+    decompress: flate.Decompress,
+};
+
 /// Inflates the raw deflate stream `stored` into `out`. Returns true only when
-/// the stream ends after exactly `out.len` bytes. `window` holds the history
-/// and is at least `flate.max_window_len` bytes.
-pub fn inflate(stored: []const u8, out: []u8, window: []u8) bool {
-    std.debug.assert(window.len >= flate.max_window_len);
+/// the stream ends after exactly `out.len` bytes.
+pub fn inflate(stored: []const u8, out: []u8, state: *Inflater) bool {
     var in: std.Io.Reader = .fixed(stored);
-    var decompress: flate.Decompress = .init(&in, .raw, window);
-    decompress.reader.readSliceAll(out) catch return false;
-    _ = decompress.reader.takeByte() catch |err| return err == error.EndOfStream;
+    state.decompress = .init(&in, .raw, &state.window);
+    const reader = &state.decompress.reader;
+    reader.readSliceAll(out) catch return false;
+    _ = reader.takeByte() catch |err| return err == error.EndOfStream;
     return false;
 }
 
@@ -454,11 +452,11 @@ test "pack deflates only the files that shrink" {
     try testing.expect(!empty.deflate);
     try testing.expectEqual(@as(usize, 0), empty.stored.len);
 
-    const window = try testing.allocator.alloc(u8, std.compress.flate.max_window_len);
-    defer testing.allocator.free(window);
+    const state = try testing.allocator.create(Inflater);
+    defer testing.allocator.destroy(state);
     const out = try testing.allocator.alloc(u8, text.size);
     defer testing.allocator.free(out);
-    try testing.expect(inflate(text.stored, out, window));
+    try testing.expect(inflate(text.stored, out, state));
     try testing.expectEqualSlices(u8, m.text, out);
     try testing.expectEqual(@as(u32, 64 * 1024), vol.child("", 2).?.size);
 }
@@ -473,7 +471,7 @@ test "pack without compress stores every file" {
         try testing.expectEqual(@as(u32, 0), entry.flags);
         try testing.expectEqual(entry.size, entry.stored);
     }
-    try testing.expectEqualSlices(u8, m.text, vol.find("text.txt").?);
+    try testing.expectEqualSlices(u8, m.text, vol.lookup("text.txt").?.stored);
 }
 
 test "parse rejects bad flags" {
@@ -499,21 +497,21 @@ test "inflate rejects short, damaged and wrong-length streams" {
     defer testing.allocator.free(image);
     const text = (try parse(image)).lookup("text.txt").?;
 
-    const window = try testing.allocator.alloc(u8, std.compress.flate.max_window_len);
-    defer testing.allocator.free(window);
+    const state = try testing.allocator.create(Inflater);
+    defer testing.allocator.destroy(state);
     const out = try testing.allocator.alloc(u8, text.size + 1);
     defer testing.allocator.free(out);
 
     for (0..text.stored.len) |len| {
-        try testing.expect(!inflate(text.stored[0..len], out[0..text.size], window));
+        try testing.expect(!inflate(text.stored[0..len], out[0..text.size], state));
     }
-    try testing.expect(!inflate(text.stored, out[0 .. text.size - 1], window));
-    try testing.expect(!inflate(text.stored, out, window));
+    try testing.expect(!inflate(text.stored, out[0 .. text.size - 1], state));
+    try testing.expect(!inflate(text.stored, out, state));
 
     const damaged = try testing.allocator.dupe(u8, text.stored);
     defer testing.allocator.free(damaged);
     damaged[damaged.len / 2] ^= 0xff;
-    try testing.expect(!inflate(damaged, out[0..text.size], window));
+    try testing.expect(!inflate(damaged, out[0..text.size], state));
 }
 
 test "inflate rejects a stream with no final block" {
@@ -529,7 +527,7 @@ test "inflate rejects a stream with no final block" {
     try compress.writer.flush();
 
     var plain: [data.len]u8 = undefined;
-    const history = try testing.allocator.alloc(u8, flate.max_window_len);
-    defer testing.allocator.free(history);
-    try testing.expect(!inflate(out.written(), &plain, history));
+    const state = try testing.allocator.create(Inflater);
+    defer testing.allocator.destroy(state);
+    try testing.expect(!inflate(out.written(), &plain, state));
 }

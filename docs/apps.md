@@ -9,6 +9,8 @@ boots, and it can start the other apps.
 The build packs the volume with `tools/appfs_pack.zig`. The format is in
 `src/apps/format.zig`: a 16 byte header with the magic `WAPP`, a table of
 80 byte entries sorted by path, and the file data. A path has at most 63 bytes.
+The pack tool stores a file as raw deflate when that makes it smaller. The
+firmware unpacks the file into memory when an app opens or loads it.
 
 The firmware shows the volume to apps as `fs0` with the Simple File System
 protocol. The volume label is `WEIR`. The apps are in `\EFI\apps`:

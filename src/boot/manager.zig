@@ -277,7 +277,7 @@ fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
         return null;
     };
     var bytes: []const u8 = &.{};
-    if (!appvol.read(path, &bytes)) {
+    if (!appvol.readTo(path, staging(mem.kernel_read_base, mem.kernel_read_size), &bytes)) {
         console.out.print("[boot] the apps volume has no {s}\n", .{path}) catch {};
         return null;
     }
@@ -340,7 +340,7 @@ pub fn registerApps() void {
     if (!boot_vars.available()) return;
     const volume = format.parse(image) catch return;
     for (std.enums.values(App)) |app| {
-        if (volume.find(app.path()[1..]) == null) continue;
+        if (volume.lookup(app.path()[1..]) == null) continue;
         var want_buf: [128]u8 = undefined;
         const want = load_option.encode(&want_buf, app_attributes, app.description(), app.filePathList(), &.{}).?;
         const num = boot_vars.findOption(app.filePathList()) orelse boot_vars.freeOption() orelse {
@@ -370,7 +370,7 @@ pub fn hasApp(app: App) bool {
     if (boot_vars.findOption(app.filePathList()) != null) return true;
     const image = config.apps_image orelse return false;
     const volume = format.parse(image) catch return false;
-    return volume.find(app.path()[1..]) != null;
+    return volume.lookup(app.path()[1..]) != null;
 }
 
 /// Load Boot#### `num`, for a key option.

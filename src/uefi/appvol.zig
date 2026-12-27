@@ -2,9 +2,11 @@
 //! as a Simple File System, and LoadImage reads files from it through `read`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const uefi = std.os.uefi;
 const format = @import("../apps/format.zig");
 const handledb = @import("handledb.zig");
+const console = @import("../console/console.zig");
 
 const Status = uefi.Status;
 const ok = @backingInt(Status.success);
@@ -76,16 +78,85 @@ pub fn install(image: []const u8) ?*handledb.Handle {
     return h;
 }
 
-/// Forget the volume handle. Call after a handle database reset.
+/// Forget the volume handle and free the unpacked files. Call after a handle
+/// database reset.
 pub fn reset() void {
+    dropCache();
+    gpa = .failing;
     installed = null;
 }
 
+/// Unpacked files come from `allocator`. The cache forgets its files and does
+/// not free them, so call this after the memory is set up again.
+pub fn setAllocator(allocator: std.mem.Allocator) void {
+    cache = @splat(null);
+    cache_next = 0;
+    gpa = allocator;
+}
+
 fn mount(image: []const u8) bool {
+    dropCache();
     volume = format.parse(image) catch return false;
     for (&handles) |*h| h.used = false;
     sfs = .{ .revision = 0x00010000, ._open_volume = @ptrFromInt(@intFromPtr(&openVolume)) };
     return true;
+}
+
+const cache_slots = 8;
+const Unpacked = struct { index: usize, buf: []u8 };
+
+var gpa: std.mem.Allocator = .failing;
+var cache: [cache_slots]?Unpacked = @splat(null);
+// The slot to fill next. The slots fill in turn, so this is also the oldest.
+var cache_next: usize = 0;
+var last_failed: ?usize = null;
+var inflater: format.Inflater = undefined; // zippy:ignore unsafe_undefined
+
+fn dropCache() void {
+    for (&cache) |*slot| {
+        if (slot.*) |u| gpa.free(u.buf);
+        slot.* = null;
+    }
+    cache_next = 0;
+    last_failed = null;
+}
+
+/// The bytes of the file `ref`. A deflate file is unpacked on first use and
+/// stays in the cache. Null when it does not unpack.
+fn fileBytes(ref: format.Ref) ?[]const u8 {
+    if (!ref.deflate) return ref.stored;
+    for (cache) |slot| {
+        const u = slot orelse continue;
+        if (u.index == ref.index) return u.buf;
+    }
+    const buf = gpa.alloc(u8, ref.size) catch {
+        report(ref);
+        return null;
+    };
+    if (!unpack(ref, buf)) {
+        gpa.free(buf);
+        return null;
+    }
+    if (cache[cache_next]) |old| gpa.free(old.buf);
+    cache[cache_next] = .{ .index = ref.index, .buf = buf };
+    cache_next = (cache_next + 1) % cache_slots;
+    return buf;
+}
+
+fn unpack(ref: format.Ref, out: []u8) bool {
+    if (format.inflate(ref.stored, out, &inflater)) return true;
+    report(ref);
+    return false;
+}
+
+/// Logs an unpack failure. A second failure of the same file is not logged.
+fn report(ref: format.Ref) void {
+    if (last_failed == ref.index) return;
+    last_failed = ref.index;
+    if (builtin.is_test) return;
+    const entry = &volume.entries[ref.index];
+    const len = std.mem.findScalar(u8, &entry.path, 0) orelse entry.path.len;
+    console.err.print("[apps] {s}: unpack failed\n", .{entry.path[0..len]}) catch {};
 }
 
 /// Gives the bytes of the file at `path`, for LoadImage. The path may start
@@ -93,7 +164,25 @@ fn mount(image: []const u8) bool {
 pub fn read(path: []const u8, out: *[]const u8) bool {
     var buf: [format.max_path]u8 = undefined;
     const full = resolve("", path, &buf) orelse return false;
-    out.* = volume.find(full) orelse return false;
+    const ref = volume.lookup(full) orelse return false;
+    out.* = fileBytes(ref) orelse return false;
+    return true;
+}
+
+/// Gives the bytes of the file at `path` with no cache and no allocator. A
+/// deflate file unpacks into `scratch`, which must hold it. For the boot
+/// manager, which runs before the pool is set up.
+pub fn readTo(path: []const u8, scratch: []u8, out: *[]const u8) bool {
+    var buf: [format.max_path]u8 = undefined;
+    const full = resolve("", path, &buf) orelse return false;
+    const ref = volume.lookup(full) orelse return false;
+    if (!ref.deflate) {
+        out.* = ref.stored;
+        return true;
+    }
+    const dest = scratch[0..@min(scratch.len, ref.size)];
+    if (!unpack(ref, dest)) return false;
+    out.* = dest;
     return true;
 }
 
@@ -177,7 +266,7 @@ fn fileOpen(
     var buf: [format.max_path]u8 = undefined;
     const full = resolve(h.path[0..h.path_len], std.mem.span(name), &buf) orelse
         return @backingInt(Status.not_found);
-    const is_dir = volume.find(full) == null;
+    const is_dir = volume.lookup(full) == null;
     if (is_dir and !volume.isDir(full)) return @backingInt(Status.not_found);
     const nh = alloc(full, is_dir) orelse return @backingInt(Status.out_of_resources);
     new.* = &nh.proto;
@@ -207,7 +296,8 @@ fn fileRead(self: *File, buffer_size: *usize, buffer: [*]u8) callconv(.c) usize 
         if (st == ok) h.position += 1;
         return st;
     }
-    const data = volume.find(h.path[0..h.path_len]).?;
+    const data = fileBytes(volume.lookup(h.path[0..h.path_len]).?) orelse
+        return @backingInt(Status.device_error);
     const at: usize = @intCast(@min(h.position, data.len));
     const n = @min(buffer_size.*, data.len - at);
     @memcpy(buffer[0..n], data[at..][0..n]);
@@ -238,7 +328,7 @@ fn fileSetPosition(self: *File, pos: u64) callconv(.c) usize {
         return ok;
     }
     // All ones means the end of the file.
-    const size = volume.find(h.path[0..h.path_len]).?.len;
+    const size = volume.lookup(h.path[0..h.path_len]).?.size;
     h.position = if (pos == std.math.maxInt(u64)) size else pos;
     return ok;
 }
@@ -267,7 +357,7 @@ fn fileGetInfo(
         const path = h.path[0..h.path_len];
         const stored = storedPath(path);
         const name = stored[if (std.mem.findScalarLast(u8, stored, '\\')) |i| i + 1 else 0..];
-        const file_size: u64 = if (h.is_dir) 0 else volume.find(path).?.len;
+        const file_size: u64 = if (h.is_dir) 0 else volume.lookup(path).?.size;
         return writeFileInfo(buf, size, name, file_size, h.is_dir);
     }
     if (std.mem.eql(u8, want, std.mem.asBytes(&File.Info.FileSystem.guid))) {
@@ -535,4 +625,149 @@ test "file info names use the case of the volume" {
     _, const d = openPath(root, "EFI\\APPS", 1);
     var pos: u64 = 0;
     try testing.expectEqual(@backingInt(Status.unsupported), fileGetPosition(d, &pos));
+}
+
+fn deflateImage() ![]u8 {
+    var text: [8 * 1024]u8 = undefined;
+    for (&text, 0..) |*b, i| b.* = "Weir apps are small.\n"[i % 21];
+    return format.pack(testing.allocator, &.{
+        .{ .path = "EFI\\apps\\big.efi", .data = &text },
+        .{ .path = "EFI\\apps\\other.efi", .data = text[0 .. 4 * 1024] },
+        .{ .path = "readme", .data = "r" },
+    }, .{ .compress = true });
+}
+
+fn readAll(f: *File, out: []u8) usize {
+    var got: usize = 0;
+    while (true) {
+        var n: usize = @min(out.len - got, 1000);
+        if (fileRead(f, &n, out[got..].ptr) != ok) return got;
+        if (n == 0) return got;
+        got += n;
+    }
+}
+
+test "a deflate file reads through LoadImage and the file protocol" {
+    const image = try deflateImage();
+    defer testing.allocator.free(image);
+    try testing.expect(mount(image));
+    setAllocator(testing.allocator);
+    defer reset();
+    const ref = volume.lookup("EFI\\apps\\big.efi").?;
+    try testing.expect(ref.deflate);
+
+    var bytes: []const u8 = &.{};
+    try testing.expect(read("\\EFI\\apps\\big.efi", &bytes));
+    try testing.expectEqual(@as(usize, 8 * 1024), bytes.len);
+    try testing.expectEqualStrings("Weir apps are small.\nWeir", bytes[0..25]);
+    var again: []const u8 = &.{};
+    try testing.expect(read("efi\\apps\\BIG.efi", &again));
+    try testing.expectEqual(bytes.ptr, again.ptr);
+
+    const root = try openRoot();
+    const st, const f = openPath(root, "\\EFI\\apps\\other.efi", 1);
+    try testing.expectEqual(ok, st);
+    var out: [5000]u8 = undefined;
+    try testing.expectEqual(@as(usize, 4 * 1024), readAll(f, &out));
+    try testing.expectEqualSlices(u8, bytes[0 .. 4 * 1024], out[0 .. 4 * 1024]);
+
+    var info: [200]u8 align(8) = undefined;
+    var n: usize = info.len;
+    try testing.expectEqual(ok, fileGetInfo(f, &File.Info.File.guid, &n, &info));
+    try testing.expectEqual(@as(u64, 4 * 1024), std.mem.readInt(u64, info[8..16], .little));
+    try testing.expectEqual(ok, fileSetPosition(f, std.math.maxInt(u64)));
+    var pos: u64 = 0;
+    try testing.expectEqual(ok, fileGetPosition(f, &pos));
+    try testing.expectEqual(@as(u64, 4 * 1024), pos);
+}
+
+test "a damaged deflate file fails and the other files still read" {
+    const image = try deflateImage();
+    defer testing.allocator.free(image);
+    const ref = (try format.parse(image)).lookup("EFI\\apps\\big.efi").?;
+    const at = @intFromPtr(ref.stored.ptr) - @intFromPtr(image.ptr) + ref.stored.len / 2;
+    image[at] ^= 0xff;
+    try testing.expect(mount(image));
+    setAllocator(testing.allocator);
+    defer reset();
+
+    var bytes: []const u8 = &.{};
+    try testing.expect(!read("\\EFI\\apps\\big.efi", &bytes));
+    const root = try openRoot();
+    const st, const f = openPath(root, "\\EFI\\apps\\big.efi", 1);
+    try testing.expectEqual(ok, st);
+    var buf: [16]u8 = undefined;
+    var n: usize = buf.len;
+    try testing.expectEqual(@backingInt(Status.device_error), fileRead(f, &n, &buf));
+
+    try testing.expect(read("\\EFI\\apps\\other.efi", &bytes));
+    try testing.expectEqual(@as(usize, 4 * 1024), bytes.len);
+    try testing.expect(read("\\readme", &bytes));
+    try testing.expectEqualStrings("r", bytes);
+}
+
+test "a deflate file with no memory fails" {
+    const image = try deflateImage();
+    defer testing.allocator.free(image);
+    try testing.expect(mount(image));
+    defer reset();
+    var bytes: []const u8 = &.{};
+    try testing.expect(!read("\\EFI\\apps\\big.efi", &bytes));
+    try testing.expect(read("\\readme", &bytes));
+}
+
+test "the cache frees the oldest file when it is full" {
+    var files: [cache_slots + 2]format.File = undefined;
+    var names: [cache_slots + 2][8]u8 = undefined;
+    const text: [512]u8 = @splat('w');
+    for (&files, &names, 0..) |*file, *name, i| {
+        name.* = "app0.efi".*;
+        name[3] = '0' + @as(u8, @intCast(i));
+        file.* = .{ .path = name, .data = &text };
+    }
+    const image = try format.pack(testing.allocator, &files, .{ .compress = true });
+    defer testing.allocator.free(image);
+    try testing.expect(mount(image));
+    setAllocator(testing.allocator);
+    defer reset();
+
+    var first: []const u8 = &.{};
+    try testing.expect(read("app0.efi", &first));
+    var bytes: []const u8 = &.{};
+    for (names[1..]) |*name| {
+        try testing.expect(read(name, &bytes));
+        try testing.expectEqualSlices(u8, &text, bytes);
+    }
+    try testing.expect(read("app0.efi", &first));
+    try testing.expectEqualSlices(u8, &text, first);
+    try testing.expect(read("app9.efi", &bytes));
+    try testing.expectEqualSlices(u8, &text, bytes);
+}
+
+test "a scratch read unpacks a deflate file into the buffer" {
+    const image = try deflateImage();
+    defer testing.allocator.free(image);
+    try testing.expect(mount(image));
+    defer reset();
+    var scratch: [8 * 1024]u8 = undefined;
+    var bytes: []const u8 = &.{};
+    try testing.expect(readTo("\\EFI\\apps\\big.efi", &scratch, &bytes));
+    try testing.expectEqual(@intFromPtr(&scratch), @intFromPtr(bytes.ptr));
+    try testing.expectEqual(@as(usize, 8 * 1024), bytes.len);
+    try testing.expect(!readTo("\\EFI\\apps\\big.efi", scratch[0 .. 8 * 1024 - 1], &bytes));
+    try testing.expect(readTo("\\readme", scratch[0..0], &bytes));
+    try testing.expectEqualStrings("r", bytes);
+    try testing.expect(!readTo("\\EFI\\apps", &scratch, &bytes));
+}
+
+test "a deflate file opens as a file" {
+    const image = try deflateImage();
+    defer testing.allocator.free(image);
+    try testing.expect(mount(image));
+    defer reset();
+    const root = try openRoot();
+    _, const f = openPath(root, "\\EFI\\apps\\big.efi", 1);
+    var pos: u64 = 1;
+    try testing.expectEqual(ok, fileGetPosition(f, &pos));
+    try testing.expectEqual(@as(u64, 0), pos);
 }

@@ -1513,6 +1513,24 @@ pub fn bootPages() *page_alloc.PageAllocator {
     return &pages;
 }
 
+// Unpacked apps are boot services data in whole pages that Weir owns.
+const unpack_vtable: std.mem.Allocator.VTable = .{
+    .alloc = unpackAlloc,
+    .resize = std.mem.Allocator.noResize,
+    .remap = std.mem.Allocator.noRemap,
+    .free = unpackFree,
+};
+
+fn unpackAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+    const size = wholePages(len) orelse return null;
+    const base = pages.alloc(size, @max(alignment.toByteUnits(), 4096), pages.end, boot_data_tag) orelse return null;
+    return @ptrFromInt(base);
+}
+
+fn unpackFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+    _ = pages.free(@intFromPtr(memory.ptr), wholePages(memory.len).?, .firmware);
+}
+
 /// Build the EFI System Table and return its address (passed to the app in a1).
 /// `dtb`/`hartid` are published to the OS (config table + RISC-V boot protocol).
 /// `image_base`/`image_size` describe the loaded app for LoadedImage.
@@ -1522,6 +1540,7 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     image_handle = handledb.create();
     loaded_images.reset();
     initPages(image_base, image_size);
+    appvol.setAllocator(.{ .ptr = @ptrCast(&pages), .vtable = &unpack_vtable });
     display.setup(&pages, &pool);
 
     // Simple Text Output: real output, the rest succeed as no-ops.
