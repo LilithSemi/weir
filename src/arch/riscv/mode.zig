@@ -40,6 +40,7 @@ const MISA_F: usize = 1 << 5;
 const MISA_D: usize = 1 << 3;
 
 const MIE_MSIE: usize = 1 << 3; // machine software (CLINT IPI relay)
+const MIE_BUS_ERROR: usize = 1 << 16; // store bus error, M-mode only
 
 // Exceptions delegated to S-mode: instruction-misaligned/access/page faults,
 // breakpoints, illegal instruction, and ecall-from-U. ecall-from-S (9) and
@@ -307,6 +308,7 @@ pub fn enterSupervisor(entry: usize, hartid: usize, dtb: usize) noreturn {
     // Enable machine software interrupts so CLINT IPIs trap to M-mode while the
     // hart runs in S-mode. M-mode then relays them to S-mode as SSIP.
     csr.set("mie", MIE_MSIE);
+    if (soc.store_bus_error_irq) csr.set("mie", MIE_BUS_ERROR);
 
     var mstatus = csr.read("mstatus");
     mstatus &= ~MSTATUS_MPP_MASK;

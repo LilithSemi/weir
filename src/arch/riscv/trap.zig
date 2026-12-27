@@ -14,6 +14,7 @@ const ipi = @import("../../sbi/ipi.zig");
 const console = @import("../../console/console.zig");
 const guard = @import("../../pci/guard.zig");
 const page_walk = @import("page_walk.zig");
+const soc = @import("soc");
 
 /// Saved integer registers, indexed by register number (x0 slot unused).
 pub const TrapFrame = extern struct {
@@ -41,6 +42,14 @@ const CSR_TIME = 0xc01;
 // mcause interrupt codes (top bit set).
 const IRQ_M_SOFT = 3;
 const IRQ_M_TIMER = 7;
+const IRQ_BUS_ERROR = 16;
+
+// Store bus error status (bit 0 valid, bit 1 overflow) and the physical address
+// of the first failing store. A write of 0 to a status bit clears it.
+const CSR_BUS_ERROR = "0x7c7";
+const CSR_BUS_ERROR_ADDR = "0xfc1";
+const BUS_ERROR_VALID: usize = 1 << 0;
+const BUS_ERROR_OVERFLOW: usize = 1 << 1;
 
 // mie / mip bits.
 const MIE_MTIE: usize = 1 << 7;
@@ -167,6 +176,7 @@ export fn trapHandler(frame: *TrapFrame) callconv(.c) void {
             IRQ_M_SOFT => {
                 if (ipi.service(csr.read("mhartid"))) csr.set("mip", MIP_SSIP);
             },
+            IRQ_BUS_ERROR => if (soc.store_bus_error_irq) reportBusError() else reportFatal(mcause),
             else => reportFatal(mcause),
         }
         return;
@@ -576,6 +586,20 @@ fn redirect(cause: usize, epc: usize, tval: usize, status: usize) void {
 
     // Enter the supervisor trap vector base. Exceptions ignore vectored mode.
     csr.write("mepc", csr.read("stvec") & ~@as(usize, 0x3));
+}
+
+/// Log a store bus error and clear it. The interrupt is imprecise, so mepc is
+/// not the store, and the interrupted code resumes.
+fn reportBusError() void {
+    const status = csr.read(CSR_BUS_ERROR);
+    const addr = csr.read(CSR_BUS_ERROR_ADDR);
+    csr.write(CSR_BUS_ERROR, 0);
+    if (status & BUS_ERROR_VALID == 0) return;
+    console.out.print("\n[weir] hart {d}: store bus error at {x}{s}\n", .{
+        csr.read("mhartid"),
+        addr,
+        if (status & BUS_ERROR_OVERFLOW != 0) ", more errors after it" else "",
+    }) catch {};
 }
 
 fn reportFatal(mcause: usize) noreturn {

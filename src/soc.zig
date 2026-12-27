@@ -732,6 +732,32 @@ fn countHarts() usize {
     return if (n == 0) 1 else n;
 }
 
+/// The harts take the store bus error interrupt (cause 16) and have its CSRs
+/// 0x7c7 and 0xfc1. Only true when every cpu node has the property.
+pub const store_bus_error_irq: bool = has_dt and cpusWith(@embedFile("soc_dtb"), "lilith,store-bus-error-irq") == hart_count;
+
+fn cpusWith(dtb: []const u8, prop: []const u8) usize {
+    @setEvalBranchQuota(8_000_000);
+    var rd = conduit.dtree.Reader.initBuffer(dtb) catch return 0;
+    var it = rd.nodeIterator();
+    var n: usize = 0;
+    var cpu_depth: ?usize = null;
+    while (it.next() catch return 0) |node| switch (node) {
+        .begin => |bg| {
+            if (std.mem.startsWith(u8, bg.name, "cpu@")) {
+                cpu_depth = bg.depth;
+            } else if (cpu_depth) |d| {
+                if (bg.depth <= d) cpu_depth = null;
+            }
+        },
+        .prop => |p| if (cpu_depth) |d| {
+            if (p.depth == d + 1 and std.mem.eql(u8, p.name, prop)) n += 1;
+        },
+        .end => {},
+    };
+    return n;
+}
+
 fn readHarts(comptime n: usize) [n]u64 {
     @setEvalBranchQuota(8_000_000);
     var arr: [n]u64 = @splat(0);
@@ -1092,4 +1118,11 @@ pub const sram_present: bool = has_dt and blk: {
 
 test "the pci host reader tests run with the soc tests" {
     _ = pci_dt;
+}
+
+test "the store bus error gate counts the cpu nodes with a property" {
+    if (!has_dt) return error.SkipZigTest;
+    const dtb = @embedFile("soc_dtb");
+    try std.testing.expectEqual(hart_count, comptime cpusWith(dtb, "riscv,isa"));
+    try std.testing.expectEqual(@as(usize, 0), comptime cpusWith(dtb, "lilith,no-such-property"));
 }
