@@ -220,6 +220,7 @@ fn vendor(fid: usize, args: [6]usize) Ret {
             return .{ .err = SBI_ERR_DENIED };
         },
         rt_abi.fid_exit_boot_services => {
+            boot_services_exited = true;
             mode.delegateAccessFaults();
             return .{};
         },
@@ -228,13 +229,19 @@ fn vendor(fid: usize, args: [6]usize) Ret {
     };
 }
 
-/// The capsule must be in the RAM above the firmware. The result also writes a
-/// variable, so the call takes the variable store lock.
+var boot_services_exited = false;
+
+/// The capsule must be in the RAM above the firmware, and the call fails after
+/// ExitBootServices. The result also writes a variable, so the call takes the
+/// variable store lock.
 fn capsuleCall(addr: usize, len: usize) Ret {
+    if (boot_services_exited) return .{ .err = SBI_ERR_DENIED };
     const r = capsule.region orelse return capsuleRet(capsule.apply(&.{}));
     const end = std.math.add(usize, addr, len) catch return .{ .err = SBI_ERR_INVALID_ADDRESS };
     if (addr < mem.fw_reserved_end or end > mem.ram_end or len > r.size + 4096)
         return .{ .err = SBI_ERR_INVALID_ADDRESS };
+    // The capsule stays in S-mode memory during the apply, so another hart can
+    // change it. This is fine while capsules are unsigned.
     if (!vars.take()) return .{ .err = SBI_ERR_DENIED };
     defer vars.release();
     return capsuleRet(capsule.apply(@as([*]const u8, @ptrFromInt(addr))[0..len]));

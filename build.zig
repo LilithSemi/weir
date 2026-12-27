@@ -94,7 +94,7 @@ fn testFirmware(
     }
     if (flags.capsule_test_region) {
         const capsule_options = b.addOptions();
-        capsule_options.addOption(bool, "test_region", false);
+        capsule_options.addOption(bool, "test_region", true);
         test_mod.addOptions("capsule_options", capsule_options);
     }
     const exe = b.addExecutable(.{ .name = name, .root_module = test_mod });

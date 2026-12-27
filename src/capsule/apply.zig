@@ -64,6 +64,7 @@ const SpiFlash = struct {
         const r = region.?;
         if (index >= 32) @compileError("the lock mask holds at most 32 flash partitions");
         if (r.base % erase_size != 0) @compileError("the river-firmware partition must start on a sector");
+        if (r.size % erase_size != 0) @compileError("the river-firmware partition must be whole sectors");
         if (r.base + r.size > xip.size) @compileError("the river-firmware partition is past the xip region");
         if (r.base + r.size > 1 << 24) @compileError("the river-firmware partition must be in the first 16 MiB of the flash");
     }
@@ -98,6 +99,13 @@ const SpiFlash = struct {
 
 const CfiFlash = struct {
     pub const erase_size = 256 * 1024;
+
+    comptime {
+        const r = region.?;
+        if (r.base < 2 * erase_size) @compileError("the CFI test region overlaps the variable store");
+        if (r.base + r.size > cfi.SIZE) @compileError("the CFI test region is past the flash");
+        if (r.base % erase_size != 0 or r.size % erase_size != 0) @compileError("the CFI test region must be whole blocks");
+    }
 
     bank: cfi.Bank,
 
