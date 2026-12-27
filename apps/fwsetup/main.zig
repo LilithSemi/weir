@@ -68,7 +68,7 @@ fn onKey(ctx: ?*anyopaque, event: phantom.input.KeyEvent) phantom.uefi.KeyVerdic
     return if (apply(c.out, c.rs, key)) .quit else .handled;
 }
 
-pub fn keyFromEvent(event: phantom.input.KeyEvent) ?model.Key {
+fn keyFromEvent(event: phantom.input.KeyEvent) ?model.Key {
     return switch (event.keysym) {
         .up => .up,
         .down => .down,
@@ -126,13 +126,7 @@ pub fn keyFromScan(scan: u16, char: u16) ?model.Key {
         0x03 => .right,
         0x04 => .left,
         0x17 => .escape,
-        0 => switch (char) {
-            '\r' => .enter,
-            '\t' => .tab,
-            0x08 => .backspace,
-            0x20...0x7e => .{ .char = @intCast(char) },
-            else => null,
-        },
+        0 => model.keyFromChar(char),
         else => null,
     };
 }
@@ -143,6 +137,7 @@ fn systemInfo() smbios.Info {
         if (!entry.vendor_guid.eql(smbios3_guid)) continue;
         const ep: [*]const u8 = @ptrCast(entry.vendor_table);
         const t = smbios.entryTable(ep[0..0x18]) orelse return .{};
+        if (t.address == 0) return .{};
         const table: [*]const u8 = @ptrFromInt(t.address);
         return smbios.read(table[0..t.len]);
     }

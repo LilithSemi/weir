@@ -11,6 +11,18 @@ const attr_active: u32 = 0x1;
 const attr_hidden: u32 = 0x8;
 
 pub const Key = union(enum) { up, down, left, right, enter, escape, tab, backspace, char: u8 };
+
+/// Maps a typed character to a key. Serial terminals send DEL for Backspace.
+pub fn keyFromChar(char: u16) ?Key {
+    return switch (char) {
+        '\r', '\n' => .enter,
+        '\t' => .tab,
+        0x08, 0x7f => .backspace,
+        0x20...0x7e => .{ .char = @intCast(char) },
+        else => null,
+    };
+}
+
 pub const Action = enum { none, redraw, save, discard, leave };
 pub const Page = enum { info, boot, exit };
 pub const exit_rows = [_][]const u8{ "Save and reset", "Discard changes", "Exit" };
@@ -354,6 +366,15 @@ test "enter switches active and n sets boot next" {
     _ = m.press(.{ .char = 'n' });
     _ = m.press(.{ .char = 'n' });
     try testing.expectEqual(@as(?u16, null), m.boot_next);
+}
+
+test "typed characters map to keys" {
+    try testing.expectEqual(@as(?Key, .backspace), keyFromChar(0x7f));
+    try testing.expectEqual(@as(?Key, .backspace), keyFromChar(0x08));
+    try testing.expectEqual(@as(?Key, .enter), keyFromChar('\r'));
+    try testing.expectEqual(@as(?Key, .enter), keyFromChar('\n'));
+    try testing.expectEqual(@as(?Key, .{ .char = 'n' }), keyFromChar('n'));
+    try testing.expectEqual(@as(?Key, null), keyFromChar(0x80));
 }
 
 test "the timeout row takes digits and backspace" {

@@ -46,3 +46,5 @@ send vartest get Timeout
 expect Timeout attributes 0x7 data 0500
 send vartest get Boot0002
 expect Boot0002 attributes 0x7 data 00000000
+send vartest get BootNext
+expect BootNext not_found

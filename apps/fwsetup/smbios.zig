@@ -96,7 +96,7 @@ pub fn read(table: []const u8) Info {
         4 => {
             if (info.cpu.len == 0) info.cpu = string(s, 0x10);
             const threads = byte(s, 0x25);
-            info.harts += if (threads != 0) threads else 1;
+            info.harts +|= if (threads != 0) threads else 1;
         },
         17 => info.ram_mib += deviceMib(s),
         else => {},
