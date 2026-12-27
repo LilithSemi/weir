@@ -344,7 +344,7 @@ fn testImage() ![]u8 {
         .{ .path = "EFI\\apps\\shell.efi", .data = "0123456789" },
         .{ .path = "EFI\\apps\\hello.efi", .data = "hi" },
         .{ .path = "readme", .data = "r" },
-    });
+    }, .{ .compress = false });
 }
 
 fn openRoot() !*File {
