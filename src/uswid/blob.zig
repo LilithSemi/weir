@@ -137,3 +137,13 @@ test "the payload is one coSWID map with the version and the vendor" {
         "\x18\x37\x6e" ++ "0.1.0-unstable"; // summary
     try std.testing.expectEqualSlices(u8, expected, comptime build(test_id)[25..]);
 }
+
+test "the capsule checks read the magic, the slot and the tag ID of this blob" {
+    const capsule = @import("capsule_format");
+    try std.testing.expectEqualSlices(u8, &magic, &capsule.uswid_magic);
+    try std.testing.expectEqual(slot_size, capsule.uswid_slot);
+    var image: [capsule.uswid_offset + slot_size]u8 = @splat(0);
+    const blob = comptime build(test_id);
+    @memcpy(image[capsule.uswid_offset..][0..blob.len], blob);
+    try std.testing.expectEqualSlices(u8, &comptime uuid5(tag_namespace, test_id.product), &capsule.tagIdIn(&image).?);
+}

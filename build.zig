@@ -472,6 +472,7 @@ pub fn build(b: *std.Build) void {
         "src/apps/format.zig",
         "src/arch/riscv/page_walk.zig",
         "src/boot/extlinux.zig",
+        "src/capsule/format.zig",
         "src/boot/key_option.zig",
         "src/boot/linux_image.zig",
         "src/boot/load_option.zig",
@@ -515,6 +516,9 @@ pub fn build(b: *std.Build) void {
             }),
         });
         // The board file is outside src, so table.zig gets it as a named import.
+        if (std.mem.eql(u8, path, "src/uswid/blob.zig")) {
+            t.root_module.addAnonymousImport("capsule_format", .{ .root_source_file = b.path("src/capsule/format.zig") });
+        }
         if (std.mem.eql(u8, path, "src/smbios/table.zig")) {
             t.root_module.addAnonymousImport("kc705_board", .{ .root_source_file = b.path("test/boards/kc705.board.zon") });
         }
