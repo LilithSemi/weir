@@ -278,7 +278,7 @@ fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
     };
     var bytes: []const u8 = &.{};
     if (!appvol.readTo(path, staging(mem.kernel_read_base, mem.kernel_read_size), &bytes)) {
-        console.out.print("[boot] the apps volume has no {s}\n", .{path}) catch {};
+        if (!appvol.has(path)) console.out.print("[boot] the apps volume has no {s}\n", .{path}) catch {};
         return null;
     }
     uefi.setVolumeReader(apps, appvol.read);

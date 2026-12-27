@@ -186,6 +186,13 @@ pub fn readTo(path: []const u8, scratch: []u8, out: *[]const u8) bool {
     return true;
 }
 
+/// True when the volume has a file at `path`, damaged or not.
+pub fn has(path: []const u8) bool {
+    var buf: [format.max_path]u8 = undefined;
+    const full = resolve("", path, &buf) orelse return false;
+    return volume.lookup(full) != null;
+}
+
 /// Joins `name` to `dir` and removes `.` and `..`. A leading separator starts
 /// at the root. The result has no leading or trailing separator. Null when a
 /// unit is not ASCII or the path is too long.
@@ -758,6 +765,8 @@ test "a scratch read unpacks a deflate file into the buffer" {
     try testing.expect(readTo("\\readme", scratch[0..0], &bytes));
     try testing.expectEqualStrings("r", bytes);
     try testing.expect(!readTo("\\EFI\\apps", &scratch, &bytes));
+    try testing.expect(has("\\EFI\\apps\\big.efi"));
+    try testing.expect(!has("\\EFI\\apps\\none.efi"));
 }
 
 test "a deflate file opens as a file" {
