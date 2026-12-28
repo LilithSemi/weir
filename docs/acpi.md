@@ -38,6 +38,14 @@ lays a minimum set into a static buffer and stamps every checksum:
   pool of a board with less than 128 MiB of RAM is too small for it, and then
   there is no BGRT.
 
+When the board file gives `.cpu.clock_hz`, the DSDT also has `\_SB._OSC` and
+one `ACPI0007` processor device for each hart, with the RINTC uid as `_UID`.
+`_OSC` accepts only the CPPC bits. Each processor has a `_CPC` (revision 3)
+with the fixed values of the SBI CPPC extension (see [sbi.md](sbi.md)). The
+desired perf and the delivered counter are SBI registers, and the reference
+counter is the `time` CSR. Linux then binds `cppc_cpufreq` and shows the
+clock.
+
 ## Interrupts
 
 On the ACPI path the OS gets the PLIC's GSI base, source count, register window

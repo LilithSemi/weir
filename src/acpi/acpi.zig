@@ -11,6 +11,8 @@ const std = @import("std");
 const almanac = @import("conduit").almanac;
 const console = @import("../console/console.zig");
 const soc = @import("soc");
+const board = @import("../board.zig");
+const cppc = @import("../sbi/cppc.zig");
 const qemu = @import("qemu.zig");
 const aml = @import("aml.zig");
 const madt = @import("madt.zig");
@@ -72,6 +74,8 @@ const rhct_uids: [soc.hart_count]u32 = blk: {
     for (madt_harts, 0..) |h, i| arr[i] = h.uid;
     break :blk arr;
 };
+
+const cppc_values = cppc.fromClock(if (board.info.cpu) |c| c.clock_hz else 0, soc.timebase_hz);
 
 var madt_buf: [madt.bodyLen(soc.hart_count)]u8 = undefined;
 
@@ -196,7 +200,11 @@ fn buildDsdt() []u8 {
             n += 1;
         }
     }
-    return aml.buildScope(&dsdt_body, dsdt_devs[0..n]);
+    const cpus: ?aml.Cpus = if (cppc_values) |v| .{
+        .uids = &rhct_uids,
+        .values = .{ .perf = v.perf, .reference_perf = v.reference_perf, .freq_mhz = v.freq_mhz },
+    } else null;
+    return aml.buildScope(&dsdt_body, dsdt_devs[0..n], cpus);
 }
 
 fn build(dsdt: ?[]const u8) !void {

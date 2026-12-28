@@ -37,6 +37,20 @@ pub const HostBridge = struct {
     msi: ?Device,
 };
 
+/// The fixed CPPC values. The perf values are in kHz, the frequency in MHz.
+pub const Cppc = struct {
+    perf: u32,
+    reference_perf: u32,
+    freq_mhz: u32,
+};
+
+/// The harts, for the processor devices and their `_CPC`.
+pub const Cpus = struct {
+    /// The `_UID` of each hart, the same as its MADT and RHCT uid.
+    uids: []const u32,
+    values: Cppc,
+};
+
 /// One device translated from a device-tree node. Most nodes become a `PRP0001`
 /// device whose driver matches on the `_DSD` "compatible" property. An interrupt
 /// controller instead uses its native RISC-V ACPI HID (RSCV0001 PLIC / RSCV0002
@@ -292,6 +306,80 @@ fn emitDeviceOp(w: *W, name: [4]u8, body: []const u8) void {
     w.bytes(body);
 }
 
+// Method (_OSC, 4) from iasl. For the platform-wide UUID it keeps only the
+// CPPC bits (0x4060) of the support DWORD. For any other UUID it sets the
+// unrecognized UUID bit.
+const osc_method = [_]u8{
+    0x14, 0x49, 0x04, 0x5f, 0x4f, 0x53, 0x43, 0x04, 0x8a, 0x6b, 0x00, 0x43, 0x44, 0x57, 0x31, 0xa0,
+    0x2b, 0x93, 0x68, 0x11, 0x13, 0x0a, 0x10, 0x6e, 0xb0, 0x11, 0x08, 0x27, 0x4a, 0xf9, 0x44, 0x8d,
+    0x60, 0x3c, 0xbb, 0xc2, 0x2e, 0x7b, 0x48, 0x8a, 0x6b, 0x0a, 0x04, 0x43, 0x44, 0x57, 0x32, 0x7b,
+    0x43, 0x44, 0x57, 0x32, 0x0b, 0x60, 0x40, 0x43, 0x44, 0x57, 0x32, 0xa1, 0x0c, 0x7d, 0x43, 0x44,
+    0x57, 0x31, 0x0a, 0x04, 0x43, 0x44, 0x57, 0x31, 0xa4, 0x6b,
+};
+
+const cpc_entries = 23;
+const cpc_revision = 3;
+// The FFH register address: the type in bits 63:60, then the SBI CPPC
+// register id or the CSR number.
+const ffh_sbi: u64 = 1 << 60;
+const ffh_csr: u64 = 2 << 60;
+const csr_time: u64 = 0xc01;
+const sbi_desired_perf: u64 = 0x05;
+const sbi_delivered_counter: u64 = 0x0c;
+
+// ResourceTemplate () { Register (FFixedHW, 64, 0, address, 4) }.
+fn emitFfhRegister(w: *W, address: u64) void {
+    var res_buf: [17]u8 = undefined;
+    var rw = W{ .buf = &res_buf };
+    rw.byte(0x82); // generic register (large item)
+    rw.u16le(12);
+    rw.byte(0x7f); // functional fixed hardware
+    rw.byte(64); // bit width
+    rw.byte(0); // bit offset
+    rw.byte(4); // access size
+    rw.u64le(address);
+    rw.byte(0x79);
+    rw.byte(0x00);
+    emitBuffer(w, rw.slice());
+}
+
+// An ACPI0007 processor device with a `_CPC` of fixed values.
+fn emitProcessor(w: *W, index: usize, uid: u32, v: Cppc) void {
+    var cpc_buf: [192]u8 = undefined;
+    var cw = W{ .buf = &cpc_buf };
+    emitInteger(&cw, cpc_entries);
+    emitInteger(&cw, cpc_revision);
+    for (0..4) |_| emitInteger(&cw, v.perf); // highest, nominal, lowest nonlinear, lowest
+    emitInteger(&cw, 0); // guaranteed
+    emitFfhRegister(&cw, ffh_sbi | sbi_desired_perf);
+    for (0..5) |_| emitInteger(&cw, 0); // minimum, maximum, tolerance, time window, wraparound
+    emitFfhRegister(&cw, ffh_csr | csr_time);
+    emitFfhRegister(&cw, ffh_sbi | sbi_delivered_counter);
+    for (0..5) |_| emitInteger(&cw, 0); // limited, enable, autonomous, activity window, preference
+    emitInteger(&cw, v.reference_perf);
+    emitInteger(&cw, v.freq_mhz); // lowest frequency
+    emitInteger(&cw, v.freq_mhz); // nominal frequency
+
+    var body_buf: [256]u8 = undefined;
+    var bw = W{ .buf = &body_buf };
+    bw.byte(0x08);
+    bw.bytes("_HID");
+    emitString(&bw, "ACPI0007");
+    bw.byte(0x08);
+    bw.bytes("_UID");
+    emitInteger(&bw, uid);
+    bw.byte(0x08);
+    bw.bytes("_CPC");
+    emitPackage(&bw, cpc_entries, cw.slice());
+    const name: [4]u8 = .{
+        'C',
+        std.fmt.digitToChar(@intCast(index / 100 % 10), .lower),
+        std.fmt.digitToChar(@intCast(index / 10 % 10), .lower),
+        std.fmt.digitToChar(@intCast(index % 10), .lower),
+    };
+    emitDeviceOp(w, name, bw.slice());
+}
+
 // The general flags of a bridge address descriptor: a producer with a fixed
 // minimum and maximum that decodes positively.
 const addr_producer_fixed: u8 = 0x0C;
@@ -375,11 +463,16 @@ fn emitHostBridge(w: *W, bridge: HostBridge) void {
 var scope_scratch: [16384]u8 = undefined;
 
 /// Build the DSDT AML body: a `Scope (\_SB)` holding one PRP0001 device per
-/// entry. The result goes straight into a "DSDT" table body (the 36-byte header
+/// entry. With `cpus`, it also holds `_OSC` and a processor device for each
+/// hart. The result goes straight into a "DSDT" table body (the 36-byte header
 /// is added by the table builder). Returns the used slice of `buf`.
-pub fn buildScope(buf: []u8, devices: []const Device) []u8 {
+pub fn buildScope(buf: []u8, devices: []const Device, cpus: ?Cpus) []u8 {
     var inner = W{ .buf = &scope_scratch };
     for (devices) |d| emitDevice(&inner, d);
+    if (cpus) |c| {
+        inner.bytes(&osc_method);
+        for (c.uids, 0..) |uid, i| emitProcessor(&inner, i, uid, c.values);
+    }
     const inner_slice = inner.slice();
 
     var w = W{ .buf = buf };
@@ -438,8 +531,49 @@ test "buildScope matches iasl for a PRP0001 device with _CRS and _DSD" {
             .{ .key = "compatible", .value = .{ .strs = &compat } },
             .{ .key = "clock-frequency", .value = .{ .int = 0x016E3600 } },
         },
-    }});
+    }}, null);
     try std.testing.expectEqualSlices(u8, &expected, got);
+}
+
+test "buildScope matches iasl for _OSC and a processor with _CPC" {
+    const expected = [_]u8{
+        0x10, 0x4f, 0x0d, 0x5f, 0x53, 0x42, 0x5f, 0x14, 0x49, 0x04, 0x5f, 0x4f, 0x53, 0x43, 0x04, 0x8a,
+        0x6b, 0x00, 0x43, 0x44, 0x57, 0x31, 0xa0, 0x2b, 0x93, 0x68, 0x11, 0x13, 0x0a, 0x10, 0x6e, 0xb0,
+        0x11, 0x08, 0x27, 0x4a, 0xf9, 0x44, 0x8d, 0x60, 0x3c, 0xbb, 0xc2, 0x2e, 0x7b, 0x48, 0x8a, 0x6b,
+        0x0a, 0x04, 0x43, 0x44, 0x57, 0x32, 0x7b, 0x43, 0x44, 0x57, 0x32, 0x0b, 0x60, 0x40, 0x43, 0x44,
+        0x57, 0x32, 0xa1, 0x0c, 0x7d, 0x43, 0x44, 0x57, 0x31, 0x0a, 0x04, 0x43, 0x44, 0x57, 0x31, 0xa4,
+        0x6b, 0x5b, 0x82, 0x4d, 0x08, 0x43, 0x30, 0x30, 0x30, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x41,
+        0x43, 0x50, 0x49, 0x30, 0x30, 0x30, 0x37, 0x00, 0x08, 0x5f, 0x55, 0x49, 0x44, 0x00, 0x08, 0x5f,
+        0x43, 0x50, 0x43, 0x12, 0x4c, 0x06, 0x17, 0x0a, 0x17, 0x0a, 0x03, 0x0c, 0xa0, 0x86, 0x01, 0x00,
+        0x0c, 0xa0, 0x86, 0x01, 0x00, 0x0c, 0xa0, 0x86, 0x01, 0x00, 0x0c, 0xa0, 0x86, 0x01, 0x00, 0x00,
+        0x11, 0x14, 0x0a, 0x11, 0x82, 0x0c, 0x00, 0x7f, 0x40, 0x00, 0x04, 0x05, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x10, 0x79, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x14, 0x0a, 0x11, 0x82, 0x0c,
+        0x00, 0x7f, 0x40, 0x00, 0x04, 0x01, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x79, 0x00, 0x11,
+        0x14, 0x0a, 0x11, 0x82, 0x0c, 0x00, 0x7f, 0x40, 0x00, 0x04, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10, 0x79, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x10, 0x27, 0x0a, 0x64, 0x0a, 0x64,
+    };
+    var buf: [1024]u8 = undefined;
+    const got = buildScope(&buf, &.{}, .{
+        .uids = &.{0},
+        .values = .{ .perf = 100_000, .reference_perf = 10_000, .freq_mhz = 100 },
+    });
+    try std.testing.expectEqualSlices(u8, &expected, got);
+}
+
+test "buildScope gives one processor for each hart and none with no cpus" {
+    var buf: [2048]u8 = undefined;
+    const two = buildScope(&buf, &.{}, .{
+        .uids = &.{ 0, 1 },
+        .values = .{ .perf = 50_000, .reference_perf = 10_000, .freq_mhz = 50 },
+    });
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, two, "ACPI0007"));
+    try std.testing.expect(std.mem.indexOf(u8, two, "C001") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, two, "_OSC"));
+
+    var buf2: [256]u8 = undefined;
+    const none = buildScope(&buf2, &.{}, null);
+    try std.testing.expect(std.mem.indexOf(u8, none, "_OSC") == null);
+    try std.testing.expect(std.mem.indexOf(u8, none, "ACPI0007") == null);
 }
 
 test "buildPciScope matches iasl for an MSI device and a host bridge with two windows" {
