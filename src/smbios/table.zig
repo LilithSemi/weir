@@ -76,6 +76,8 @@ pub const Module = struct {
     serial: [4]u8,
     part: []const u8,
     ranks: u4,
+    /// The module size in MiB. 0 keeps the size that the table has.
+    size_mb: u16,
 };
 
 const handle = struct {
@@ -463,7 +465,9 @@ pub fn patchModule(comptime a: Assembled, table: *[a.bytes.len]u8, m: Module) vo
     fillSlot(table[slots.maker..][0..module_maker_slot.len], m.maker);
     _ = std.fmt.bufPrint(table[slots.serial..][0..module_serial_slot.len], "{X:0>8}", .{std.mem.readInt(u32, &m.serial, .big)}) catch unreachable;
     fillSlot(table[slots.part..][0..module_part_slot.len], m.part);
-    view(structs.MemoryDevice, table, slots.device).attributes = m.ranks;
+    const device = view(structs.MemoryDevice, table, slots.device);
+    device.attributes = m.ranks;
+    if (m.size_mb != 0) device.size_mb = deviceSizeMb(@as(u64, m.size_mb) << 20);
 }
 
 /// Write the mvendorid, marchid and mimpid of the harts. Safe to call again.
@@ -877,7 +881,12 @@ const micron: Module = .{
     .serial = .{ 0x12, 0x34, 0x56, 0x78 },
     .part = "MT8JTF12864AZ-1G4F",
     .ranks = 1,
+    .size_mb = 1024,
 };
+
+fn dimmSizeMb(dimm: Found) u16 {
+    return std.mem.readInt(u16, dimm.formatted[12..14], .little);
+}
 
 fn trimmed(s: []const u8) []const u8 {
     return std.mem.trimEnd(u8, s, " ");
@@ -908,13 +917,14 @@ test "a memory with an spd reader has a maker slot of spaces before the patch" {
 test "a second module patch clears the longer strings of the first" {
     const a = comptime assemble(socketed_ddr3, spd_fw);
     var table = a.bytes[0..a.bytes.len].*;
-    patchModule(a, &table, .{ .maker = "Smart Modular", .serial = @splat(0xff), .part = "LONG-PART-NUMBER-18", .ranks = 2 });
+    patchModule(a, &table, .{ .maker = "Smart Modular", .serial = @splat(0xff), .part = "LONG-PART-NUMBER-18", .ranks = 2, .size_mb = 2048 });
     patchModule(a, &table, micron);
 
     const dimm = find(&table, 17, 0).?;
     try std.testing.expectEqualStrings("Micron", trimmed(dimm.string(3)));
     try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", trimmed(dimm.string(6)));
     try std.testing.expectEqual(@as(u8, 1), dimm.formatted[0x1b]);
+    try std.testing.expectEqual(@as(u16, 1024), dimmSizeMb(dimm));
 }
 
 test "module strings longer than their slots are cut to the slots" {
@@ -925,6 +935,7 @@ test "module strings longer than their slots are cut to the slots" {
         .serial = micron.serial,
         .part = "0123456789abcdefghijKLMNO",
         .ranks = 1,
+        .size_mb = 0,
     });
 
     const dimm = find(&table, 17, 0).?;
@@ -936,7 +947,7 @@ test "module strings longer than their slots are cut to the slots" {
 test "module bytes that are not printable become spaces" {
     const a = comptime assemble(socketed_ddr3, spd_fw);
     var table = a.bytes[0..a.bytes.len].*;
-    patchModule(a, &table, .{ .maker = "Micron", .serial = micron.serial, .part = "MT\x00\x00\xffZ", .ranks = 1 });
+    patchModule(a, &table, .{ .maker = "Micron", .serial = micron.serial, .part = "MT\x00\x00\xffZ", .ranks = 1, .size_mb = 0 });
 
     const dimm = find(&table, 17, 0).?;
     try std.testing.expectEqualStrings("MT   Z", trimmed(dimm.string(6)));
@@ -952,11 +963,12 @@ test "a board with no spd reader has no module slots" {
     try std.testing.expectEqualSlices(u8, a.bytes, &table);
 }
 
-test "a soldered memory with an spd reader gets the module and keeps its size" {
-    const info: BoardInfo = .{ .memory = &.{
-        .{ .type = .ddr3, .size_bytes = 1073737728, .width_bits = 64, .form_factor = .chip },
-    } };
-    const a = comptime assemble(info, spd_fw);
+const soldered_ddr3: BoardInfo = .{ .memory = &.{
+    .{ .type = .ddr3, .size_bytes = 1073737728, .width_bits = 64, .form_factor = .chip },
+} };
+
+test "a soldered memory with an spd reader gets the module and the spd size" {
+    const a = comptime assemble(soldered_ddr3, spd_fw);
     try std.testing.expect(a.runtime_module != null);
     var table = a.bytes[0..a.bytes.len].*;
     patchRam(a, &table, 512 << 20);
@@ -968,7 +980,42 @@ test "a soldered memory with an spd reader gets the module and keeps its size" {
     try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", trimmed(dimm.string(6)));
     try std.testing.expectEqual(@as(u8, 1), dimm.formatted[0x1b]);
     try std.testing.expectEqual(@as(u8, 0x05), dimm.formatted[14]); // chip
-    try std.testing.expectEqual(@as(u16, 1023), std.mem.readInt(u16, dimm.formatted[12..14], .little));
+    try std.testing.expectEqual(@as(u16, 1024), dimmSizeMb(dimm));
+}
+
+test "a module with no spd size keeps the board size" {
+    const a = comptime assemble(soldered_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    var module = micron;
+    module.size_mb = 0;
+    patchModule(a, &table, module);
+    try std.testing.expectEqual(@as(u16, 1023), dimmSizeMb(find(&table, 17, 0).?));
+}
+
+test "a soldered memory with no spd reader keeps the board size" {
+    const a = comptime assemble(soldered_ddr3, test_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchRam(a, &table, 512 << 20);
+    patchModule(a, &table, micron);
+    try std.testing.expectEqual(@as(u16, 1023), dimmSizeMb(find(&table, 17, 0).?));
+}
+
+test "the spd size replaces the RAM size of a socketed memory" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchRam(a, &table, 512 << 20);
+    try std.testing.expectEqual(@as(u16, 512), dimmSizeMb(find(&table, 17, 0).?));
+    patchModule(a, &table, micron);
+    try std.testing.expectEqual(@as(u16, 1024), dimmSizeMb(find(&table, 17, 0).?));
+}
+
+test "an spd size too large for the size field is cut to the largest value" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    var module = micron;
+    module.size_mb = 0xffff;
+    patchModule(a, &table, module);
+    try std.testing.expectEqual(structs.MemoryDevice.size_mb_max, dimmSizeMb(find(&table, 17, 0).?));
 }
 
 test "a board with an spd reader and no memory list gets the module" {

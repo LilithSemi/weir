@@ -44,6 +44,8 @@ pub const Identity = struct {
     /// 0 on an unsupported read, because the controller then takes the
     /// geometry from the build preset.
     ranks: u4,
+    /// The module size in MiB. 0 on an unsupported read, the same as `ranks`.
+    size_mb: u16,
     mfg: [2]u8,
     serial: [4]u8,
     part: [18]u8,
@@ -90,6 +92,7 @@ pub fn Info(comptime Bus: type) type {
             var id: Identity = .{
                 .status = status,
                 .ranks = if (status.spd == .ok) @truncate(self.read(.geometry) >> 16) else 0,
+                .size_mb = if (status.spd == .ok) @truncate(self.read(.size_mb)) else 0,
                 .mfg = undefined,
                 .serial = undefined,
                 .part = part[0..18].*,
@@ -182,6 +185,7 @@ test "the identity holds the maker, serial, part and ranks of the module" {
     const id = info.identity();
     try std.testing.expect(id.valid());
     try std.testing.expectEqual(@as(u4, 1), id.ranks);
+    try std.testing.expectEqual(@as(u16, 1024), id.size_mb);
     try std.testing.expectEqualSlices(u8, &.{ 0x80, 0x2c }, &id.mfg);
     try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x34, 0x56, 0x78 }, &id.serial);
     try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", &id.part);
@@ -198,12 +202,13 @@ test "the identity is valid only after a read that ended ok or unsupported" {
     try std.testing.expect(!info.identity().valid());
 }
 
-test "an unsupported read gives 0 ranks but keeps the identity" {
+test "an unsupported read gives 0 ranks and size but keeps the identity" {
     var fake = micron();
     const info: Info(*Fake) = .{ .bus = &fake, .base = 0, .polls = 10 };
     fake.status = 0x0b;
     const id = info.identity();
     try std.testing.expect(id.valid());
     try std.testing.expectEqual(@as(u4, 0), id.ranks);
+    try std.testing.expectEqual(@as(u16, 0), id.size_mb);
     try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", &id.part);
 }

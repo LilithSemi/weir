@@ -85,6 +85,12 @@ serial number as 8 hexadecimal digits and the rank count. When the SPD read
 fails, the maker and the part number are `Unknown`. The board file must then
 give one memory or none, soldered or socketed.
 
+On a good SPD read, the type 17 size is the module size from the SPD, also
+when the board file gives `size_bytes`. When the controller cannot decode the
+SPD, the rank count is 0 and the size stays as the rules above give. The form
+factor always comes from the board file, because spd_info does not give the
+module type (SPD byte 3).
+
 The serial number and the UUID are different for each unit, so they are not in
 the file. When the device tree has a `harbor,unit-id` node and the block has a
 valid ID, the type 1 serial number is the ID as 16 hexadecimal digits. The UUID

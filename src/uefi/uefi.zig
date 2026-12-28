@@ -1610,7 +1610,7 @@ fn unpackFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void 
 /// `id` and `maker`. Null when the build reads no SPD.
 fn spdModule(id: *spd_info.Identity, maker: *[jedec.name_max]u8) ?smbios.Module {
     const base = soc.spd_info_base orelse return null;
-    const unknown: smbios.Module = .{ .maker = "Unknown", .serial = @splat(0), .part = "Unknown", .ranks = 0 };
+    const unknown: smbios.Module = .{ .maker = "Unknown", .serial = @splat(0), .part = "Unknown", .ranks = 0, .size_mb = 0 };
     const info: spd_info.Info(ddr3_window.Mmio) = .{ .bus = .{}, .base = base, .polls = 1 << 10 };
     _ = info.waitDone() orelse {
         console.out.writeAll("[smbios] spd module unknown, the read did not end\n") catch {};
@@ -1626,6 +1626,7 @@ fn spdModule(id: *spd_info.Identity, maker: *[jedec.name_max]u8) ?smbios.Module 
         .serial = id.serial,
         .part = &id.part,
         .ranks = id.ranks,
+        .size_mb = id.size_mb,
     };
 }
 
