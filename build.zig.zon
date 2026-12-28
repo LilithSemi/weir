@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .conduit = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/conduit#07045168003c95265b8c4fb79d781c14858c0001",
-            .hash = "conduit-0.1.0-R_mFrCcFCgCN_9h6hQHQadeezEJkAo-etqKNbmpww0He",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/conduit#6f8e770a026876f753f2f0a7fb27c12c2ac07709",
+            .hash = "conduit-0.1.0-R_mFrJUPCgBrIQQeJtOefSo0DmHvNi7mBmX15fq_rray",
         },
         .dtree = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/dtree#63fe0a7292ca2df829bc3d66d86291416c657cd7",
