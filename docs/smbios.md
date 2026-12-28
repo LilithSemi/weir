@@ -56,7 +56,7 @@ the type 1 product is the `model` of the device tree root.
 
 | Field | SMBIOS use |
 | --- | --- |
-| `vendor` | Manufacturer in types 1, 2, 3 and 17. Types 0 and 4 always name Lilith Semiconductor, the maker of the firmware and the core. |
+| `vendor` | Manufacturer in types 1, 2, 3, and in 17 when the SoC reads no SPD. Types 0 and 4 always name Lilith Semiconductor, the maker of the firmware and the core. |
 | `product` | Product name in type 1, and in type 2 when `board` is not set. Without it, the product is `<soc.family> <soc.variant> (<board.name>)`, for example `Estuary V1 (KC705)`. fwupd puts the product in the instance ID of the flash partition, so keep it the same for a board. |
 | `family`, `version`, `sku` | Type 1. |
 | `chassis_type` | Type 3, for example `.desktop` or `.embedded_pc`. |
@@ -68,6 +68,13 @@ the type 1 product is the `model` of the device tree root.
 A soldered memory gives `size_bytes`. A socketed memory gives `max_size_bytes`,
 and Weir reports the RAM size it finds at boot as the module size. Only one
 memory can take its size from boot.
+
+When the device tree gives `harbor,spd-info-base`, Weir reads the module
+identity from the SPD at boot. Type 17 then gets the maker (a JEDEC name, or
+`JEDEC 0xBBCC` for a code that Weir does not know), the part number, the
+serial number as 8 hexadecimal digits and the rank count. When the SPD read
+fails, the maker and the part number are `Unknown`. The board file must then
+give one memory or none, soldered or socketed.
 
 The serial number and the UUID are different for each unit, so they are not in
 the file. When the device tree has a `harbor,unit-id` node and the block has a

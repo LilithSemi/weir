@@ -22,6 +22,8 @@ pub const Firmware = struct {
     /// Arguments that systemd-boot and the systemd stub add to the kernel
     /// command line, from OEM strings. Empty adds none.
     kernel_cmdline_extra: []const u8 = "",
+    /// The SoC reads the SPD of its memory, so type 17 gets the module at boot.
+    spd_module: bool = false,
 };
 
 pub const Assembled = struct {
@@ -34,6 +36,24 @@ pub const Assembled = struct {
     system: usize,
     /// Offset of the 16 serial number characters of type 1.
     system_serial: usize,
+    /// The memory that `patchModule` fills, when the SoC reads its SPD.
+    runtime_module: ?ModuleSlots,
+};
+
+/// Offsets of a type 17 structure and of its string slots.
+pub const ModuleSlots = struct {
+    device: usize,
+    maker: usize,
+    serial: usize,
+    part: usize,
+};
+
+/// The identity of the module in the socket, from its SPD.
+pub const Module = struct {
+    maker: []const u8,
+    serial: [4]u8,
+    part: []const u8,
+    ranks: u4,
 };
 
 const handle = struct {
@@ -61,6 +81,7 @@ const firmware_vendor = "Lilith Semiconductor";
 const system_serial_slot: [16]u8 = @splat('0');
 const module_serial_slot: [8]u8 = @splat('0');
 const module_part_slot = "Unknown" ++ @as([13]u8, @splat(' '));
+const module_maker_slot: [24]u8 = @splat(' ');
 
 const default_memory = [_]Memory{
     .{ .type = .unknown, .form_factor = .dimm, .width_bits = structs.MemoryDevice.width_unknown },
@@ -224,6 +245,9 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
     }
 
     const memories: []const Memory = if (info.memory.len == 0) &default_memory else info.memory;
+    if (fw.spd_module and memories.len != 1) {
+        @compileError("board info: a board with an SPD reader must give exactly one memory");
+    }
 
     // The array capacity is known at build time only when every memory gives a size.
     var capacity: ?u64 = 0;
@@ -241,9 +265,11 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
     const array_off = a.add(array, Strings{});
 
     var runtime_device: ?usize = null;
+    var runtime_module: ?ModuleSlots = null;
     for (memories, 0..) |m, i| {
         var s: Strings = .{};
         const socketed = m.max_size_bytes != null;
+        var slots: ModuleSlots = undefined;
         const device: structs.MemoryDevice = .{
             .header = .of(structs.MemoryDevice, handle.memory_device + i),
             .array_handle = handle.memory_array,
@@ -254,12 +280,29 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
             .device_locator = s.add(std.fmt.comptimePrint("DIMM {d}", .{i})),
             .bank_locator = s.add("BANK 0"),
             .memory_type = m.type,
-            .manufacturer = s.add(info.vendor),
-            .serial = s.add(if (socketed) &module_serial_slot else "0"),
+            .manufacturer = maker: {
+                slots.maker = @sizeOf(structs.MemoryDevice) + s.bytes.len;
+                break :maker s.add(if (fw.spd_module) &module_maker_slot else info.vendor);
+            },
+            .serial = serial: {
+                slots.serial = @sizeOf(structs.MemoryDevice) + s.bytes.len;
+                break :serial s.add(if (fw.spd_module or socketed) &module_serial_slot else "0");
+            },
             .asset_tag = s.add("0"),
-            .part_number = s.add(if (socketed) module_part_slot else "River-RAM"),
+            .part_number = part: {
+                slots.part = @sizeOf(structs.MemoryDevice) + s.bytes.len;
+                break :part s.add(if (fw.spd_module or socketed) module_part_slot else "River-RAM");
+            },
         };
         const off = a.add(device, s);
+        if (fw.spd_module) {
+            runtime_module = .{
+                .device = off,
+                .maker = off + slots.maker,
+                .serial = off + slots.serial,
+                .part = off + slots.part,
+            };
+        }
         if (m.size_bytes == null) {
             if (runtime_device != null) {
                 @compileError("board info: only one memory can take its size from the RAM found at boot");
@@ -276,6 +319,7 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         .runtime_device = runtime_device,
         .system = system_off,
         .system_serial = system_serial,
+        .runtime_module = runtime_module,
     };
 }
 
@@ -308,6 +352,23 @@ pub fn patchUnitId(comptime a: Assembled, table: *[a.bytes.len]u8, id: u64) void
     std.mem.writeInt(u48, uuid[10..16], @truncate(id), .big);
 }
 
+/// Write the module identity to the memory. Safe to call again.
+pub fn patchModule(comptime a: Assembled, table: *[a.bytes.len]u8, m: Module) void {
+    const slots = a.runtime_module orelse return;
+    fillSlot(table[slots.maker..][0..module_maker_slot.len], m.maker);
+    _ = std.fmt.bufPrint(table[slots.serial..][0..module_serial_slot.len], "{X:0>8}", .{std.mem.readInt(u32, &m.serial, .big)}) catch unreachable;
+    fillSlot(table[slots.part..][0..module_part_slot.len], m.part);
+    view(structs.MemoryDevice, table, slots.device).attributes = m.ranks;
+}
+
+/// Copy `s` to a string slot, cut to the slot and padded with spaces. A byte
+/// that is not printable becomes a space, because a NUL ends the string set.
+fn fillSlot(slot: []u8, s: []const u8) void {
+    @memset(slot, ' ');
+    const n = @min(slot.len, s.len);
+    for (slot[0..n], s[0..n]) |*d, c| d.* = if (std.ascii.isPrint(c)) c else ' ';
+}
+
 /// Point the entry point at the table and set its checksum.
 pub fn seal(entry: *structs.EntryPoint, table_address: u64) void {
     entry.table_address = table_address;
@@ -318,6 +379,7 @@ pub fn seal(entry: *structs.EntryPoint, table_address: u64) void {
 }
 
 const test_fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026" };
+const spd_fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .spd_module = true };
 const gib: u64 = 1 << 30;
 
 const Found = struct {
@@ -390,8 +452,8 @@ test "a default board keeps the formatted areas of the old byte writer" {
         0xff, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     }, find(&table, 16, 0).?.formatted);
     try expect(u8, &.{
-        0x11, 0x1b, 0x00, 0x11, 0x00, 0x10, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x08,
-        0x09, 0x00, 0x01, 0x02, 0x02, 0x04, 0x00, 0x00, 0x00, 0x03, 0x04, 0x05, 0x06,
+        0x11, 0x1c, 0x00, 0x11, 0x00, 0x10, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x08,
+        0x09, 0x00, 0x01, 0x02, 0x02, 0x04, 0x00, 0x00, 0x00, 0x03, 0x04, 0x05, 0x06, 0x00,
     }, find(&table, 17, 0).?.formatted);
     try expect(u8, &.{ 0x7f, 0x04, 0x00, 0x7f }, find(&table, 127, 0).?.formatted);
 }
@@ -689,4 +751,127 @@ test "the fwupd instance ID of each board file stays the same" {
         const id = comptime mtdInstanceId(f.info.vendor, productName(f.info, "River"));
         try std.testing.expectEqualStrings(f.instance_id, id);
     }
+}
+
+const socketed_ddr3: BoardInfo = .{ .memory = &.{
+    .{ .type = .ddr3, .form_factor = .sodimm, .width_bits = 64, .max_size_bytes = gib },
+} };
+
+const micron: Module = .{
+    .maker = "Micron",
+    .serial = .{ 0x12, 0x34, 0x56, 0x78 },
+    .part = "MT8JTF12864AZ-1G4F",
+    .ranks = 1,
+};
+
+fn trimmed(s: []const u8) []const u8 {
+    return std.mem.trimEnd(u8, s, " ");
+}
+
+test "a module patch fills the maker, serial, part and ranks of the memory" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, micron);
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("Micron", trimmed(dimm.string(3)));
+    try std.testing.expectEqualStrings("12345678", dimm.string(4));
+    try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", trimmed(dimm.string(6)));
+    try std.testing.expectEqual(@as(u8, 1), dimm.formatted[0x1b]);
+    // The slots keep their length, so the strings after them do not move.
+    try std.testing.expectEqual(@as(usize, 24), dimm.string(3).len);
+    try std.testing.expectEqualStrings("0", dimm.string(5));
+}
+
+test "a memory with an spd reader has a maker slot of spaces before the patch" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    const dimm = find(a.bytes, 17, 0).?;
+    try std.testing.expectEqualStrings(&@as([24]u8, @splat(' ')), dimm.string(3));
+    try std.testing.expectEqual(@as(u8, 0), dimm.formatted[0x1b]);
+}
+
+test "a second module patch clears the longer strings of the first" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, .{ .maker = "Smart Modular", .serial = @splat(0xff), .part = "LONG-PART-NUMBER-18", .ranks = 2 });
+    patchModule(a, &table, micron);
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("Micron", trimmed(dimm.string(3)));
+    try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", trimmed(dimm.string(6)));
+    try std.testing.expectEqual(@as(u8, 1), dimm.formatted[0x1b]);
+}
+
+test "module strings longer than their slots are cut to the slots" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, .{
+        .maker = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+        .serial = micron.serial,
+        .part = "0123456789abcdefghijKLMNO",
+        .ranks = 1,
+    });
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("ABCDEFGHIJKLMNOPQRSTUVWX", dimm.string(3));
+    try std.testing.expectEqualStrings("0123456789abcdefghij", dimm.string(6));
+    try std.testing.expectEqualStrings("0", dimm.string(5));
+}
+
+test "module bytes that are not printable become spaces" {
+    const a = comptime assemble(socketed_ddr3, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, .{ .maker = "Micron", .serial = micron.serial, .part = "MT\x00\x00\xffZ", .ranks = 1 });
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("MT   Z", trimmed(dimm.string(6)));
+    try std.testing.expectEqualStrings("0", dimm.string(5));
+    try std.testing.expect(find(&table, 127, 0) != null);
+}
+
+test "a board with no spd reader has no module slots" {
+    const a = comptime assemble(.{}, test_fw);
+    try std.testing.expect(a.runtime_module == null);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, micron);
+    try std.testing.expectEqualSlices(u8, a.bytes, &table);
+}
+
+test "a soldered memory with an spd reader gets the module and keeps its size" {
+    const info: BoardInfo = .{ .memory = &.{
+        .{ .type = .ddr3, .size_bytes = 1073737728, .width_bits = 64, .form_factor = .chip },
+    } };
+    const a = comptime assemble(info, spd_fw);
+    try std.testing.expect(a.runtime_module != null);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchRam(a, &table, 512 << 20);
+    patchModule(a, &table, micron);
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("Micron", trimmed(dimm.string(3)));
+    try std.testing.expectEqualStrings("12345678", dimm.string(4));
+    try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", trimmed(dimm.string(6)));
+    try std.testing.expectEqual(@as(u8, 1), dimm.formatted[0x1b]);
+    try std.testing.expectEqual(@as(u8, 0x05), dimm.formatted[14]); // chip
+    try std.testing.expectEqual(@as(u16, 1023), std.mem.readInt(u16, dimm.formatted[12..14], .little));
+}
+
+test "a board with an spd reader and no memory list gets the module" {
+    const a = comptime assemble(.{}, spd_fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, micron);
+    try std.testing.expectEqualStrings("Micron", trimmed(find(&table, 17, 0).?.string(3)));
+}
+
+test "a socketed memory with no spd reader keeps the board vendor and the old slots" {
+    const a = comptime assemble(socketed_ddr3, test_fw);
+    try std.testing.expect(a.runtime_module == null);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchModule(a, &table, micron);
+
+    const dimm = find(&table, 17, 0).?;
+    try std.testing.expectEqualStrings("Lilith Semiconductor", dimm.string(3));
+    try std.testing.expectEqualStrings("00000000", dimm.string(4));
+    try std.testing.expectEqualStrings("Unknown", trimmed(dimm.string(6)));
+    try std.testing.expectEqual(@as(u8, 0), dimm.formatted[0x1b]);
 }

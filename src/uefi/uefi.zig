@@ -22,6 +22,9 @@ const page_alloc = @import("page_alloc.zig");
 const pe = @import("../loader/pe.zig");
 const soc = @import("soc");
 const smbios = @import("../smbios/smbios.zig");
+const jedec = @import("../smbios/jedec.zig");
+const spd_info = @import("../fsbl/spd_info.zig");
+const ddr3_window = @import("../fsbl/ddr3_window.zig");
 const display = @import("display.zig");
 const pci = @import("../pci/pci.zig");
 const netboot = @import("../net/netboot.zig");
@@ -1602,6 +1605,23 @@ fn unpackFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void 
     _ = pages.free(@intFromPtr(memory.ptr), wholePages(memory.len).?, .firmware);
 }
 
+/// The DDR3 module that the SPD names. The part and maker strings point into
+/// `id` and `maker`. Null when the build reads no SPD.
+fn spdModule(id: *spd_info.Identity, maker: *[jedec.name_max]u8) ?smbios.Module {
+    const base = soc.spd_info_base orelse return null;
+    const unknown: smbios.Module = .{ .maker = "Unknown", .serial = @splat(0), .part = "Unknown", .ranks = 0 };
+    const info: spd_info.Info(ddr3_window.Mmio) = .{ .bus = .{}, .base = base, .polls = 1 << 10 };
+    _ = info.waitDone() orelse return unknown;
+    id.* = info.identity();
+    if (!id.valid()) return unknown;
+    return .{
+        .maker = jedec.format(id.mfg[0], id.mfg[1], maker),
+        .serial = id.serial,
+        .part = &id.part,
+        .ranks = id.ranks,
+    };
+}
+
 /// Build the EFI System Table and return its address (passed to the app in a1).
 /// `dtb`/`hartid` are published to the OS (config table + RISC-V boot protocol).
 /// `image_base`/`image_size` describe the loaded app for LoadedImage.
@@ -1765,7 +1785,9 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     config_count += 1;
 
     // Publish SMBIOS/DMI so the OS sees real board info (dmidecode, /sys dmi).
-    smbios.build(RAM_END - RAM_BASE, unit_id.read());
+    var spd_id: spd_info.Identity = undefined;
+    var spd_maker: [jedec.name_max]u8 = undefined;
+    smbios.build(RAM_END - RAM_BASE, unit_id.read(), spdModule(&spd_id, &spd_maker));
     config_table[config_count] = .{
         .vendor_guid = smbios.SMBIOS3_GUID,
         .vendor_table = smbios.entryPoint(),

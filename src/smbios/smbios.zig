@@ -35,6 +35,7 @@ fn assembled() tbl.Assembled {
         .soc_model = soc.model,
         .cpu_model = soc.cpu_model,
         .kernel_cmdline_extra = soc.mtdparts,
+        .spd_module = soc.spd_info_base != null,
     });
 }
 
@@ -47,12 +48,16 @@ var entry: structs.EntryPoint align(16) = .{
     .table_address = 0,
 };
 
+pub const Module = tbl.Module;
+
 /// Finish the tables for a machine with `ram_bytes` of RAM. A unit with no ID
-/// keeps the default serial number and UUID. Safe to call again.
+/// keeps the default serial number and UUID. A null module keeps the slots of
+/// the memory. Safe to call again.
 /// Call before publishing the config table.
-pub fn build(ram_bytes: u64, unit_id: ?u64) void {
+pub fn build(ram_bytes: u64, unit_id: ?u64, module: ?Module) void {
     tbl.patchRam(comptime assembled(), &table, ram_bytes);
     if (unit_id) |id| tbl.patchUnitId(comptime assembled(), &table, id);
+    if (module) |m| tbl.patchModule(comptime assembled(), &table, m);
     tbl.seal(&entry, @intFromPtr(&table));
 }
 

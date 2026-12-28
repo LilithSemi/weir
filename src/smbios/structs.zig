@@ -220,7 +220,7 @@ pub const FormFactor = enum(u8) {
     sodimm = 0x0d,
 };
 
-/// Memory Device in the SMBIOS 2.3 layout.
+/// Memory Device in the SMBIOS 2.6 layout.
 pub const MemoryDevice = extern struct {
     pub const type_id: u8 = 17;
     pub const width_unknown: u16 = 0xffff;
@@ -245,6 +245,8 @@ pub const MemoryDevice = extern struct {
     serial: String,
     asset_tag: String,
     part_number: String,
+    /// Bits 3:0: the rank count, 0 when it is not known.
+    attributes: u8 = 0,
 };
 
 pub const End = extern struct {
@@ -269,7 +271,7 @@ comptime {
     checkLayout(Processor, 0x2a);
     checkLayout(OemStrings, 0x05);
     checkLayout(MemoryArray, 0x17);
-    checkLayout(MemoryDevice, 0x1b);
+    checkLayout(MemoryDevice, 0x1c);
     checkLayout(End, 0x04);
 }
 
@@ -281,6 +283,7 @@ test "fields sit at the offsets the SMBIOS specification gives" {
     try std.testing.expectEqual(@as(usize, 0x28), @offsetOf(Processor, "family2"));
     try std.testing.expectEqual(@as(usize, 0x0f), @offsetOf(MemoryArray, "ext_max_capacity"));
     try std.testing.expectEqual(@as(usize, 0x0c), @offsetOf(MemoryDevice, "size_mb"));
+    try std.testing.expectEqual(@as(usize, 0x1b), @offsetOf(MemoryDevice, "attributes"));
     try std.testing.expectEqual(@as(usize, 0x10), @offsetOf(EntryPoint, "table_address"));
 }
 
