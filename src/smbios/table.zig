@@ -158,6 +158,7 @@ fn deviceSizeMb(bytes: u64) u16 {
 /// The type 7 associativity code for the ways of `c`.
 fn associativity(c: Cache) u8 {
     const ways = c.size / @max(1, @as(u64, c.sets) * c.line);
+    if (ways == 0) return 0x02;
     if (ways == 1) return 0x03;
     if (ways == c.size / c.line) return 0x06;
     return switch (ways) {
@@ -1119,6 +1120,8 @@ test "a processor with only an instruction cache names that cache" {
 test "a board with no caches keeps no cache in the processor and has no type 7" {
     const table = defaultTable();
     try std.testing.expect(find(&table, 7, 0) == null);
+    const cpu = find(&table, 4, 0).?.formatted;
+    try std.testing.expectEqual(structs.Processor.no_cache, std.mem.readInt(u16, cpu[0x1a..0x1c], .little));
 }
 
 test "the type 7 associativity comes from the ways of the cache" {
@@ -1136,4 +1139,5 @@ test "the type 7 associativity comes from the ways of the cache" {
     }
     try std.testing.expectEqual(@as(u8, 0x09), associativity(.{ .size = 12288, .line = 32, .sets = 32 }));
     try std.testing.expectEqual(@as(u8, 0x01), associativity(.{ .size = 3072, .line = 32, .sets = 32 }));
+    try std.testing.expectEqual(@as(u8, 0x02), associativity(.{ .size = 1024, .line = 64, .sets = 32 }));
 }

@@ -237,7 +237,7 @@ fn build(dsdt: ?[]const u8) !void {
     const rhct = tables.rhct(&rhct_buf, soc.timebase_hz, soc.cpu_isa, soc.mmu_type, &rhct_uids);
     const rhct_phys = try b.addTable("RHCT", rhct, 1);
     var pptt_buf: [tables.ppttLen(soc.hart_count, 2)]u8 = undefined;
-    const pptt = tables.pptt(&pptt_buf, &rhct_uids, ppttCache(soc.l1i), ppttCache(soc.l1d));
+    const pptt = tables.pptt(&pptt_buf, &rhct_uids, toTablesCache(soc.l1i), toTablesCache(soc.l1d));
     const pptt_phys = try b.addTable("PPTT", pptt, 3);
     const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
     const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
@@ -287,7 +287,7 @@ fn build(dsdt: ?[]const u8) !void {
     reportChecksums(rsdp_phys, xsdt_phys, fadt_phys);
 }
 
-fn ppttCache(cache: ?soc.Cache) ?tables.Cache {
+fn toTablesCache(cache: ?soc.Cache) ?tables.Cache {
     const c = cache orelse return null;
     return .{ .size = c.size, .line = c.line, .sets = c.sets };
 }

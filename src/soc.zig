@@ -889,12 +889,13 @@ fn cacheFromProps(p: CacheProps) ?Cache {
     const size = p.size orelse return null;
     const line = p.line orelse return null;
     if (size == 0 or line == 0) return null;
-    const sets = p.sets orelse 0;
-    return .{ .size = size, .line = line, .sets = if (sets == 0) size / line else sets };
+    const sets = p.sets orelse return null;
+    if (sets == 0) return null;
+    return .{ .size = size, .line = line, .sets = sets };
 }
 
 /// The cache that `prefix` (`i-cache` or `d-cache`) names in each cpu node.
-/// Null when the first cpu node does not give the size and the line size.
+/// Null when the first cpu node does not give the size, the line size and the sets.
 fn cpuCache(dtb: []const u8, prefix: []const u8) error{Mismatch}!?Cache {
     @setEvalBranchQuota(8_000_000);
     var rd = conduit.dtree.Reader.initBuffer(dtb) catch return null;
@@ -1204,6 +1205,7 @@ fn cacheTree(gpa: std.mem.Allocator, second_d_size: ?u32, sets: bool) ![]u8 {
         const d_size = if (i == 1) second_d_size else 16384;
         if (d_size) |s| try b.propU32("d-cache-size", s);
         try b.propU32("d-cache-line-size", 64);
+        try b.propU32("d-cache-sets", 256);
         try b.beginNode("interrupt-controller");
         try b.propU32("i-cache-size", 1);
         try b.endNode();
@@ -1218,7 +1220,7 @@ test "the l1 caches come from the cache props of the cpu nodes" {
     const dtb = try cacheTree(std.testing.allocator, 16384, true);
     defer std.testing.allocator.free(dtb);
     try std.testing.expectEqual(@as(?Cache, .{ .size = 32768, .line = 32, .sets = 512 }), try cpuCache(dtb, "i-cache"));
-    // No sets prop: one way, so the sets are the lines.
+    // d-cache-sets of 256 with 64 byte lines gives one way.
     try std.testing.expectEqual(@as(?Cache, .{ .size = 16384, .line = 64, .sets = 256 }), try cpuCache(dtb, "d-cache"));
 }
 
@@ -1237,4 +1239,13 @@ test "a cache with no size or no line size is not set" {
     try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 0, .line = 32 }));
     try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 32768, .line = 0 }));
     try std.testing.expectEqual(@as(?Cache, null), try cpuCache(&.{}, "i-cache"));
+}
+
+test "a cache with no sets prop is not set" {
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 32768, .line = 32 }));
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 32768, .line = 32, .sets = 0 }));
+    const dtb = try cacheTree(std.testing.allocator, 16384, false);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectEqual(@as(?Cache, null), try cpuCache(dtb, "i-cache"));
+    try std.testing.expect(try cpuCache(dtb, "d-cache") != null);
 }
