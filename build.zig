@@ -1,5 +1,6 @@
 const std = @import("std");
 const phantom = @import("phantom");
+const release_date = @import("src/release_date.zig");
 
 const DEFAULT_RAM_BASE: u64 = 0x80000000;
 
@@ -254,7 +255,15 @@ pub fn build(b: *std.Build) void {
     // Board identity for the SMBIOS tables. Harbor writes this file next to the
     // device tree. Without it Weir uses its defaults and the device tree model.
     const board_info_path = b.option(std.Build.LazyPath, "board-info", "Board identity (zon) for the SMBIOS tables");
-    const bios_date = b.option([]const u8, "bios-date", "SMBIOS BIOS release date, as MM/DD/YYYY") orelse "01/01/2026";
+    var date_buf: [10]u8 = undefined;
+    const bios_date = b.option(
+        []const u8,
+        "bios-date",
+        "SMBIOS BIOS release date, as MM/DD/YYYY. Defaults to the date in the version, else today.",
+    ) orelse b.dupe(release_date.fromVersion(version_text, &date_buf) orelse today: {
+        const seconds = std.Io.Clock.real.now(b.graph.io).toSeconds();
+        break :today release_date.fromEpochDay(@intCast(@divTrunc(seconds, std.time.s_per_day)), &date_buf);
+    });
     const boot_splash = b.option(std.Build.LazyPath, "boot-splash", "BMP image drawn at the center of each display at boot") orelse b.path("assets/boot-splash.bmp");
 
     const app_names = b.option([]const []const u8, "apps", "In-tree apps to embed") orelse &[_][]const u8{ "shell", "bootmgr" };
@@ -533,6 +542,7 @@ pub fn build(b: *std.Build) void {
         "src/arch/riscv/page_walk.zig",
         "src/boot/extlinux.zig",
         "src/boot/key_option.zig",
+        "src/release_date.zig",
         "src/boot/linux_image.zig",
         "src/boot/load_option.zig",
         "src/boot/order.zig",
