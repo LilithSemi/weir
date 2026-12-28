@@ -5,6 +5,7 @@
 timeout 180
 expect fs0:\>
 send reset -c
+timeout 180
 sendUntil 1b4f51 [boot] F2 is waiting, setup goes first
 expect Weir Setup
 expect   Firmware
@@ -16,7 +17,6 @@ byte 42
 byte 1b
 byte 5b
 byte 42
-expect   Firmware
 byte 09
 expect [Boot]
 byte 1b

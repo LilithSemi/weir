@@ -141,11 +141,17 @@ test "the info page shows None found for an empty section" {
     try testing.expect(std.mem.indexOf(u8, text, "  Network\n    None found\n") != null);
 }
 
-test "a long ISA string keeps each info line inside 80 columns" {
+test "long values keep each info line inside 80 columns" {
     var m = model.sampleModel();
     var isa: [400]u8 = undefined;
     for (&isa, 0..) |*c, i| c.* = if (i % 9 == 8) '_' else 'z';
     m.facts.isa = &isa;
+    const product: [200]u8 = @splat('y');
+    const cpu: [90]u8 = @splat('c');
+    const part: [60]u8 = @splat('p');
+    m.info.product = &product;
+    m.info.cpu = &cpu;
+    m.info.dimms[0].part = &part;
     var buf: [8192]u8 = undefined;
     const text = render(&m, &buf);
     try testing.expect(std.mem.indexOf(u8, text, "    ISA: zzzzzzzz_") != null);

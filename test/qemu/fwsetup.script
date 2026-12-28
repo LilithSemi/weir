@@ -17,6 +17,7 @@ expect Weir
 expect CPU
 expect Memory
 expect Storage
+expect (ESP)
 expect Network
 expect None found
 byte 09

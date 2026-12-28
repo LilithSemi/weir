@@ -105,7 +105,7 @@ pub fn runText(out: *std.Io.Writer, bs: *efi.tables.BootServices, con_in: *efi.p
 /// Runs one key on the model and draws the text view. True when the app must leave.
 pub fn apply(out: *std.Io.Writer, rs: *RuntimeServices, key: model.Key) bool {
     switch (state.press(key)) {
-        .none => return false,
+        .none, .scroll => return false,
         .redraw => {},
         .leave => return true,
         .discard => state.load(store(rs)),

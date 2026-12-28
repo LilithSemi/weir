@@ -8,6 +8,10 @@ pub const Dimm = struct { locator: []const u8, size_mib: u64, maker: []const u8,
 /// An onboard device. `kind` is the SMBIOS device type without the enabled bit.
 pub const Onboard = struct { designation: []const u8, kind: u8, enabled: bool };
 
+/// The SMBIOS onboard device types that the Network section shows.
+pub const onboard_ethernet: u8 = 0x05;
+pub const onboard_wireless_lan: u8 = 0x0b;
+
 pub const Info = struct {
     vendor: []const u8 = "",
     version: []const u8 = "",

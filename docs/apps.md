@@ -95,8 +95,9 @@ It has three pages. Tab goes to the next page.
 
 - Info: the firmware, the system, the CPU, each DIMM, the disks and the
   network. Most facts come from the SMBIOS table. The ISA, MMU, timebase,
-  MACs and WiFi come from the device tree. Up and Down scroll the page. A
-  section with no data shows "None found".
+  MACs and WiFi come from the device tree. SMBIOS type 41 also gives
+  Ethernet ports and WiFi. Up and Down scroll the page. A section with no
+  data shows "None found".
 - Boot: the boot options in `BootOrder` that are not hidden, and `Timeout`.
   Enter turns an option on or off, `+` and `-` move it, and N makes it
   `BootNext`. The digit keys and Backspace change `Timeout`.

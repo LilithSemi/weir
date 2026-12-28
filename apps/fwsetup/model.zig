@@ -25,7 +25,9 @@ pub fn keyFromChar(char: u16) ?Key {
     };
 }
 
-pub const Action = enum { none, redraw, save, discard, leave };
+/// `scroll` moves only the GPU view. The text view shows every line, so it
+/// is not drawn again.
+pub const Action = enum { none, redraw, scroll, save, discard, leave };
 pub const Page = enum { info, boot, exit };
 pub const exit_rows = [_][]const u8{ "Save and reset", "Discard changes", "Exit" };
 
@@ -147,13 +149,21 @@ pub const Model = struct {
             },
             // The Info page scrolls, so its row stops at each end.
             .up => {
-                if (m.page == .info and m.row == 0) return .none;
+                if (m.page == .info) {
+                    if (m.row == 0) return .none;
+                    m.row -= 1;
+                    return .scroll;
+                }
                 m.row = if (m.row == 0) m.rowCount() - 1 else m.row - 1;
                 return .redraw;
             },
             .down => {
                 const count = m.rowCount();
-                if (m.page == .info and m.row + 1 >= count) return .none;
+                if (m.page == .info) {
+                    if (m.row + 1 >= count) return .none;
+                    m.row += 1;
+                    return .scroll;
+                }
                 m.row = (m.row + 1) % count;
                 return .redraw;
             },
@@ -254,9 +264,25 @@ pub const Line = union(enum) {
 
 pub const info_lines_max = 64;
 pub const info_text_max = 4096;
-/// The longest part of the ISA string on one line, so the text view stays
-/// inside 80 columns.
+/// The text view writes a fact as "    {name}: {value}" and keeps it inside
+/// this many columns. A longer name or value is cut and ends in "...".
+pub const text_columns = 80;
+const name_max = 20;
+/// The longest part of the ISA string on one line. After `isa_pieces_max`
+/// lines the ISA is cut and ends in "...".
 pub const isa_width = 64;
+pub const isa_pieces_max = 8;
+
+comptime {
+    const lists = @typeInfo(@FieldType(smbios.Info, "dimms")).array.len +
+        @typeInfo(@FieldType(Model, "disks")).array.len +
+        @max(@typeInfo(@FieldType(fdt.Facts, "macs")).array.len, @typeInfo(@FieldType(smbios.Info, "onboard")).array.len);
+    // Six headings, Version, Date, Vendor, Maker, Product, Name, Harts, MMU,
+    // Timebase, L1 cache, Total and WiFi.
+    const worst = 6 + 12 + isa_pieces_max + lists;
+    if (worst > info_lines_max) @compileError("the Info page can have more lines than info_lines_max");
+    if (4 + "ISA".len + 2 + isa_width > text_columns) @compileError("an ISA line is wider than text_columns");
+}
 
 /// The lines of the Info page. Formatted values go into `text`. A value that
 /// does not fit in `text` is left out.
@@ -297,11 +323,11 @@ pub fn infoLines(m: *const Model, buf: *[info_lines_max]Line, text: *[info_text_
     var ports: usize = m.facts.mac_count;
     var wifi = m.facts.wifi;
     var listed: usize = 0;
-    for (i.onboard[0..i.onboard_count]) |o| switch (o.kind) {
-        0x05 => listed += 1,
-        0x0b => wifi = true,
-        else => {},
-    };
+    for (i.onboard[0..i.onboard_count]) |o| {
+        if (!o.enabled) continue;
+        if (o.kind == smbios.onboard_ethernet) listed += 1;
+        if (o.kind == smbios.onboard_wireless_lan) wifi = true;
+    }
     ports = @max(ports, listed);
     for (0..ports) |n| {
         const value = if (n < m.facts.mac_count) l.print("{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}", .{
@@ -341,13 +367,25 @@ const Lines = struct {
 
     fn fact(l: *Lines, name: []const u8, value: []const u8) void {
         if (value.len == 0) return;
-        l.push(.{ .fact = .{ .name = name, .value = value } });
+        const short = l.cut(name, name_max);
+        l.push(.{ .fact = .{ .name = short, .value = l.cut(value, text_columns - 6 - short.len) } });
+    }
+
+    /// `s` when it has at most `max` bytes, else its start and "...".
+    fn cut(l: *Lines, s: []const u8, max: usize) []const u8 {
+        if (s.len <= max) return s;
+        return l.print("{s}...", .{s[0 .. max - 3]});
     }
 
     fn isa(l: *Lines, value: []const u8) void {
         var rest = value;
         var name: []const u8 = "ISA";
-        while (rest.len != 0) {
+        for (0..isa_pieces_max) |piece| {
+            if (rest.len == 0) return;
+            if (piece == isa_pieces_max - 1 and rest.len > isa_width) {
+                l.push(.{ .fact = .{ .name = name, .value = l.cut(rest, isa_width) } });
+                return;
+            }
             var n: usize = @min(rest.len, isa_width);
             if (n < rest.len) {
                 if (std.mem.lastIndexOfScalar(u8, rest[0..n], '_')) |u| {
@@ -391,7 +429,8 @@ const Lines = struct {
     fn writeDimm(w: *std.Io.Writer, d: *const smbios.Dimm) std.Io.Writer.Error!void {
         try w.print("{d} MiB, {s}", .{ d.size_mib, d.maker });
         if (known(d.part)) try w.print(" {s}", .{d.part});
-        if (d.serial.len != 0) try w.print(", serial {s}", .{d.serial});
+        // The firmware writes zeros when it does not know the serial.
+        if (!std.mem.allEqual(u8, d.serial, '0')) try w.print(", serial {s}", .{d.serial});
         if (d.ranks != 0) try w.print(", {d} rank{s}", .{ d.ranks, if (d.ranks == 1) "" else "s" });
     }
 
@@ -796,7 +835,7 @@ test "on the info page down stops at the last line and up stops at the first" {
     try testing.expectEqual(Page.info, m.page);
     try testing.expectEqual(Action.none, m.press(.up));
     try testing.expectEqual(@as(usize, 0), m.row);
-    try testing.expectEqual(Action.redraw, m.press(.down));
+    try testing.expectEqual(Action.scroll, m.press(.down));
     try testing.expectEqual(@as(usize, 1), m.row);
     const last = m.rowCount() - 1;
     try testing.expect(last > 20);
@@ -808,4 +847,75 @@ test "on the info page down stops at the last line and up stops at the first" {
     try testing.expectEqual(@as(usize, 0), m.row);
     m.page = .info;
     try testing.expectEqual(Action.leave, m.press(.escape));
+}
+
+test "up on the info page scrolls and does not ask for a redraw" {
+    var m = sampleModel();
+    m.row = 3;
+    try testing.expectEqual(Action.scroll, m.press(.up));
+    try testing.expectEqual(@as(usize, 2), m.row);
+}
+
+test "a very long ISA string stops at the piece cap and ends in dots" {
+    var m = sampleModel();
+    var isa: [2000]u8 = undefined;
+    for (&isa, 0..) |*c, i| c.* = if (i % 9 == 8) '_' else 'z';
+    m.facts.isa = &isa;
+    var ib: InfoBuf = .{};
+    var parts: usize = 0;
+    var last: []const u8 = "";
+    var seen = false;
+    for (ib.of(&m)) |line| switch (line) {
+        .fact => |f| {
+            if (std.mem.eql(u8, f.name, "ISA")) seen = true else if (!seen or f.name.len != 0) continue;
+            try testing.expect(f.value.len <= isa_width);
+            last = f.value;
+            parts += 1;
+        },
+        .heading => if (seen) break,
+    };
+    try testing.expectEqual(@as(usize, isa_pieces_max), parts);
+    try testing.expect(std.mem.endsWith(u8, last, "..."));
+}
+
+test "a serial that is empty or all zeros is left out" {
+    var m = sampleModel();
+    var ib: InfoBuf = .{};
+    m.info.dimms[0].serial = "00000000";
+    try testing.expectEqualStrings("1024 MiB, Micron MT8JTF12864AZ, 1 rank", valueOf(ib.of(&m), "DIMM 0").?);
+    m.info.dimms[0].serial = "0";
+    try testing.expectEqualStrings("1024 MiB, Micron MT8JTF12864AZ, 1 rank", valueOf(ib.of(&m), "DIMM 0").?);
+    m.info.dimms[0].serial = "0012";
+    try testing.expectEqualStrings("1024 MiB, Micron MT8JTF12864AZ, serial 0012, 1 rank", valueOf(ib.of(&m), "DIMM 0").?);
+}
+
+test "onboard devices that are on add ports and WiFi, and off ones are skipped" {
+    var m: Model = .{};
+    var ib: InfoBuf = .{};
+    m.info.onboard[0] = .{ .designation = "eth0", .kind = smbios.onboard_ethernet, .enabled = true };
+    m.info.onboard[1] = .{ .designation = "eth1", .kind = smbios.onboard_ethernet, .enabled = false };
+    m.info.onboard[2] = .{ .designation = "WiFi", .kind = smbios.onboard_wireless_lan, .enabled = false };
+    m.info.onboard_count = 3;
+    var lines = ib.of(&m);
+    try testing.expectEqualStrings("present", valueOf(lines, "Ethernet 0").?);
+    try testing.expect(valueOf(lines, "Ethernet 1") == null);
+    try testing.expect(valueOf(lines, "WiFi") == null);
+    m.info.onboard[2].enabled = true;
+    lines = ib.of(&m);
+    try testing.expectEqualStrings("present", valueOf(lines, "WiFi").?);
+}
+
+test "a long name or value is cut with dots to fit the text view" {
+    var m = sampleModel();
+    const long: [200]u8 = @splat('x');
+    m.info.product = &long;
+    m.info.dimms[0].locator = &long;
+    var ib: InfoBuf = .{};
+    for (ib.of(&m)) |line| switch (line) {
+        .fact => |f| try testing.expect(4 + f.name.len + 2 + f.value.len <= text_columns),
+        .heading => {},
+    };
+    const product = valueOf(ib.of(&m), "Product").?;
+    try testing.expectEqual(@as(usize, text_columns - 6 - "Product".len), product.len);
+    try testing.expect(std.mem.endsWith(u8, product, "..."));
 }
