@@ -160,7 +160,7 @@ fn rfence(fid: usize, args: [6]usize) Ret {
                 if (ops & ipi_mailbox.SFENCE_VMA != 0)
                     asm volatile ("sfence.vma" ::: .{ .memory = true });
             } else {
-                ipi_mailbox.sendSync(target, ops);
+                ipi_mailbox.sendSync(self, target, ops);
             }
         }
         mask >>= 1;

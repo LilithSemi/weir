@@ -25,31 +25,48 @@ pub fn send(target: usize, ops: u32) void {
     if (target >= MAX_HARTS) return;
     // Only the OR side effect matters here. The previous mask is not needed.
     _ = @atomicRmw(u32, &pending[target], .Or, ops, .release); // zippy:ignore discarded_error
+    // The target must see the ops before the interrupt.
+    asm volatile ("fence w, o" ::: .{ .memory = true });
     clint.sendIpi(target);
 }
 
 /// Queue `ops` on `target`, signal it, and wait until the target runs and clears
-/// them. Synchronous, used for remote fences.
-pub fn sendSync(target: usize, ops: u32) void {
+/// them. Synchronous, used for remote fences. While it waits, this hart runs
+/// the ops that other harts queue on it, because two harts can send to each
+/// other at the same time with interrupts off.
+pub fn sendSync(self: usize, target: usize, ops: u32) void {
     send(target, ops);
-    while (@atomicLoad(u32, &pending[target], .acquire) & ops != 0) {}
+    while (@atomicLoad(u32, &pending[target], .acquire) & ops != 0) {
+        _ = run(self, ~SOFT);
+    }
 }
 
 /// Service this hart's mailbox: acknowledge the CLINT, run any requested fences,
 /// then clear the processed bits. Returns true when an S-mode relay (SSIP) is
 /// pending.
 pub fn service(hartid: usize) bool {
-    const ops = @atomicLoad(u32, &pending[hartid], .acquire);
+    // Acknowledge before the read. A sender that adds ops after the
+    // acknowledge sets MSIP again, so its ops are not lost.
     clint.clearIpi(hartid);
+    asm volatile ("fence o, r" ::: .{ .memory = true });
+    return run(hartid, ~@as(u32, 0)) & SOFT != 0;
+}
 
-    if (ops & RESTART != 0) reset.restartHart();
-    if (ops & STOP != 0) reset.stopHart();
+/// Run the ops in `mask` that are pending on this hart, then clear them.
+/// Returns all the pending ops.
+fn run(hartid: usize, mask: u32) u32 {
+    const ops = @atomicLoad(u32, &pending[hartid], .acquire);
+    const todo = ops & mask;
+    if (todo == 0) return ops;
 
-    if (ops & FENCE_I != 0) asm volatile ("fence.i" ::: .{ .memory = true });
-    if (ops & SFENCE_VMA != 0) asm volatile ("sfence.vma" ::: .{ .memory = true });
+    if (todo & RESTART != 0) reset.restartHart();
+    if (todo & STOP != 0) reset.stopHart();
+
+    if (todo & FENCE_I != 0) asm volatile ("fence.i" ::: .{ .memory = true });
+    if (todo & SFENCE_VMA != 0) asm volatile ("sfence.vma" ::: .{ .memory = true });
 
     // Clear only the processed bits. A concurrent sender may have ORed in more.
     // The release order lets a waiting sender see completion after the fence.
-    _ = @atomicRmw(u32, &pending[hartid], .And, ~ops, .release); // zippy:ignore discarded_error
-    return (ops & SOFT) != 0;
+    _ = @atomicRmw(u32, &pending[hartid], .And, ~todo, .release); // zippy:ignore discarded_error
+    return ops;
 }

@@ -1,5 +1,6 @@
 # Two harts. A test kernel starts hart 1 through SBI HSM, suspends it in both
-# ways, stops it and starts it again.
+# ways, stops it and starts it again. Then both harts send remote fences to
+# each other at the same time.
 timeout 60
 expect [boot] Image: starting the kernel in S-mode
 expect smp: hart 0 boots, hart 1 status 1
@@ -13,5 +14,6 @@ expect smp: hart 1 a1 2 satp 0
 expect smp: hart_start again err 0
 expect smp: hart 1 a1 3 satp 0
 expect smp: resumed at the entry
+expect smp: crossing fences done
 expect smp: done
 exited

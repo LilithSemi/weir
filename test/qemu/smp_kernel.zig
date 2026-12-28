@@ -1,6 +1,6 @@
 //! A test kernel in the Linux riscv Image format for two harts. Hart 0 starts,
-//! suspends and stops hart 1 through SBI HSM, and writes the results through
-//! the SBI debug console.
+//! suspends and stops hart 1 through SBI HSM, then both harts send remote fences
+//! to each other. The results go out through the SBI debug console.
 
 const std = @import("std");
 
@@ -53,6 +53,8 @@ const non_retentive: usize = 0x8000_0000;
 const sie_ssie: usize = 1 << 1;
 const sip_ssip: usize = 1 << 1;
 
+const crossing_fences = 20_000;
+
 // Hart 1 writes its progress here. Hart 0 waits on it.
 var step: u32 = 0;
 
@@ -96,6 +98,14 @@ export fn kmain(hartid: usize, fdt: usize) callconv(.c) noreturn {
     _ = ecall(sbi_ipi, 0, 1 << 1, 0, 0);
     waitStep(4);
     waitStatus(stopped);
+
+    // Both harts send remote fences to each other at the same time.
+    _ = ecall(sbi_hsm, 0, 1, @intFromPtr(&second_entry), 5);
+    waitStep(5);
+    for (0..crossing_fences) |_| _ = ecall(sbi_rfence, 0, 1 << 1, 0, 0);
+    waitStep(6);
+    write("smp: crossing fences done\n");
+    waitStatus(stopped);
     write("smp: done\n");
     shutdown();
 }
@@ -127,6 +137,11 @@ export fn second(hartid: usize, opaque_arg: usize) callconv(.c) noreturn {
             clearSsip();
             write("smp: resumed at the entry\n");
             @atomicStore(u32, &step, 4, .release);
+        },
+        5 => {
+            @atomicStore(u32, &step, 5, .release);
+            for (0..crossing_fences) |_| _ = ecall(sbi_rfence, 0, 1 << 0, 0, 0);
+            @atomicStore(u32, &step, 6, .release);
         },
         else => write("smp: bad a1\n"),
     }
