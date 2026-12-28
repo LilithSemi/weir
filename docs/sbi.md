@@ -18,6 +18,7 @@ Weir reports SBI specification version 2.0. Its implementation ID is `MWRI`
 | HSM | `0x48534D` | `hart_start`, `hart_stop`, `hart_get_status`, `hart_suspend` |
 | Debug console (DBCN) | `0x4442434E` | `console_write`, `console_read`, `console_write_byte` |
 | System reset (SRST) | `0x53525354` | `system_reset` |
+| CPPC | `0x43505043` | `probe`, `read`, `read_hi`, `write`, only when the board file gives `.cpu.clock_hz` |
 | Weir firmware | `0x0A575249` | variable `call`, image returned |
 | Legacy | `0x01`, `0x02`, `0x08` | `console_putchar`, `console_getchar`, `shutdown` |
 
@@ -47,6 +48,16 @@ and never sends itself an IPI. HSM parks secondary harts in M-mode until a
 `hart_start` wakes one at the entry point the caller gave. `hart_suspend` takes
 the default retentive type 0 and the default non-retentive type `0x80000000`.
 Both wait with `wfi` until an interrupt comes.
+
+## CPPC
+
+The CPPC extension gives fixed values from `.cpu.clock_hz` of the board file.
+The highest, nominal, lowest nonlinear, lowest and desired perf are the clock
+in kHz. The reference perf is the timebase in kHz. The lowest and nominal
+frequency are the clock in MHz. The reference counter is `time` and the
+delivered counter is `mcycle`, both of the calling hart. A write to the
+desired perf has no effect. Without a clock in the board file, the probe
+gives 0.
 
 ## Variables
 

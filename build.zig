@@ -558,6 +558,7 @@ pub fn build(b: *std.Build) void {
         "src/capsule/format.zig",
         "src/capsule/write.zig",
         "src/rcp/proto.zig",
+        "src/sbi/cppc.zig",
         "src/uefi/keys.zig",
         "src/display/bmp.zig",
         "src/display/gop.zig",

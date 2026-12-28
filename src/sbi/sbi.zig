@@ -17,6 +17,9 @@ const vars = @import("vars.zig");
 const rt_abi = @import("../var/rt_abi.zig");
 const reset = @import("reset.zig");
 const mode = @import("../arch/riscv/mode.zig");
+const soc = @import("soc");
+const board = @import("../board.zig");
+const cppc = @import("cppc.zig");
 
 // Extension IDs.
 const EID_LEGACY_PUTCHAR = 0x01;
@@ -57,6 +60,17 @@ pub const Ret = struct {
     val: usize = 0,
 };
 
+const cppc_values = cppc.fromClock(if (board.info.cpu) |c| c.clock_hz else 0, soc.timebase_hz);
+
+const HartCounters = struct {
+    pub fn time() u64 {
+        return clint.time();
+    }
+    pub fn cycle() u64 {
+        return csr.read("mcycle");
+    }
+};
+
 /// Dispatch a single SBI call. `args` holds a0..a5. eid is a7 and fid is a6.
 pub fn dispatch(eid: usize, fid: usize, args: [6]usize) Ret {
     return switch (eid) {
@@ -73,6 +87,7 @@ pub fn dispatch(eid: usize, fid: usize, args: [6]usize) Ret {
         EID_RFENCE => rfence(fid, args),
         EID_HSM => hartStateMgmt(fid, args),
         EID_DBCN => dbcn(fid, args),
+        cppc.eid => cppcCall(fid, args),
         rt_abi.eid => vendor(fid, args),
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
     };
@@ -168,6 +183,18 @@ fn rfence(fid: usize, args: [6]usize) Ret {
     return .{};
 }
 
+/// CPPC extension. Only a board file with a CPU clock turns it on.
+fn cppcCall(fid: usize, args: [6]usize) Ret {
+    const v = cppc_values orelse return .{ .err = SBI_ERR_NOT_SUPPORTED };
+    const r = cppc.call(HartCounters, v, fid, args[0]);
+    const e = r.err orelse return .{ .val = @intCast(r.val) };
+    return .{ .err = switch (e) {
+        .invalid_param => SBI_ERR_INVALID_PARAM,
+        .not_supported => SBI_ERR_NOT_SUPPORTED,
+        .denied => SBI_ERR_DENIED,
+    } };
+}
+
 fn forEachHart(mask_in: usize, base_hart: usize, comptime run: fn (usize) void) void {
     var mask = mask_in;
     var i: usize = 0;
@@ -203,6 +230,7 @@ fn probe(eid: usize) usize {
         EID_DBCN,
         EID_SRST,
         => 1,
+        cppc.eid => @intFromBool(cppc_values != null),
         rt_abi.eid => @intFromBool(vars.supported()),
         else => 0,
     };
