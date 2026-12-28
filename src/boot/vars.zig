@@ -5,6 +5,7 @@ const std = @import("std");
 const var_store = @import("../var/store.zig");
 const console = @import("../console/console.zig");
 const load_option = @import("load_option.zig");
+const capsule = @import("../capsule/apply.zig");
 
 /// The EFI global variable GUID 8be4df61-93ca-11d2-aa0d-00e098032b8c, in EFI byte order.
 pub const global_guid = [16]u8{ 0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c };
@@ -15,6 +16,7 @@ pub const volatile_attributes: u32 = 0x6;
 pub const stored_attributes: u32 = 0x7;
 
 const boot_to_fw_ui: u64 = 0x1;
+const file_capsule_delivery: u64 = 0x4;
 
 pub const Value = struct { data: []u8, attributes: u32 };
 
@@ -51,24 +53,36 @@ pub fn remove(name: [*:0]const u16) void {
     console.err.print("[boot] a boot variable delete failed, {s}\n", .{@tagName(result)}) catch {};
 }
 
-/// Tells the OS that Weir can boot to firmware setup. Only a board with a store
+/// Tells the OS that Weir can boot to firmware setup, and that it applies
+/// capsules on the ESP when it has a firmware region. Only a board with a store
 /// keeps OsIndications over a reboot, so a board without one tells nothing.
 pub fn publishOsIndicationsSupported() void {
     if (!var_store.available()) return;
-    const value = std.mem.toBytes(std.mem.nativeToLittle(u64, boot_to_fw_ui));
+    const bits = boot_to_fw_ui | if (capsule.region != null) file_capsule_delivery else 0;
+    const value = std.mem.toBytes(std.mem.nativeToLittle(u64, bits));
     _ = write(wide("OsIndicationsSupported"), volatile_attributes, &value);
 }
 
 /// True when OsIndications asks for firmware setup. Weir clears the bit before
 /// it acts, as UEFI says, and deletes the variable when no bit is left.
 pub fn takeFirmwareSetup() bool {
+    return takeIndication(boot_to_fw_ui);
+}
+
+/// True when OsIndications asks Weir to apply the capsules on the ESP. Weir
+/// clears the bit first, so a capsule that resets the board does not loop.
+pub fn takeCapsuleOnDisk() bool {
+    return takeIndication(file_capsule_delivery);
+}
+
+fn takeIndication(bit: u64) bool {
     const name = wide("OsIndications");
     var buf: [8]u8 = undefined;
     const value = read(name, &buf) orelse return false;
     if (value.data.len != 8) return false;
     const bits = std.mem.readInt(u64, value.data[0..8], .little);
-    if (bits & boot_to_fw_ui == 0) return false;
-    const rest = bits & ~boot_to_fw_ui;
+    if (bits & bit == 0) return false;
+    const rest = bits & ~bit;
     if (rest == 0) {
         remove(name);
     } else {

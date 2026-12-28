@@ -65,18 +65,26 @@ fn bindPci(options: virtio_blk.Options) void {
     }
 }
 
-/// The disk as a generic block device. A failed read of a PCI disk checks
-/// whether its function is dead.
+/// The disk as a generic block device. A failed read or write of a PCI disk
+/// checks whether its function is dead.
 pub fn device(disk: *Disk) block.Device {
     var dev = disk.driver.block();
     dev.ctx = disk;
     dev.read_blocks = readBlocks;
+    if (dev.write_blocks != null) dev.write_blocks = writeBlocks;
     return dev;
 }
 
 fn readBlocks(ctx: ?*anyopaque, lba: u64, n: u32, buf: [*]u8) bool {
     const disk: *Disk = @ptrCast(@alignCast(ctx.?));
     if (disk.driver.read(lba, n, buf)) return true;
+    if (disk.pci_index) |index| _ = pci.checkDead(index);
+    return false;
+}
+
+fn writeBlocks(ctx: ?*anyopaque, lba: u64, n: u32, buf: [*]const u8) bool {
+    const disk: *Disk = @ptrCast(@alignCast(ctx.?));
+    if (disk.driver.write(lba, n, buf)) return true;
     if (disk.pci_index) |index| _ = pci.checkDead(index);
     return false;
 }

@@ -236,7 +236,7 @@ var boot_services_exited = false;
 /// variable store lock.
 fn capsuleCall(addr: usize, len: usize) Ret {
     if (boot_services_exited) return .{ .err = SBI_ERR_DENIED };
-    const r = capsule.region orelse return capsuleRet(capsule.apply(&.{}));
+    const r = capsule.region orelse return capsuleRet(capsule.apply(&.{}, .update_capsule));
     const end = std.math.add(usize, addr, len) catch return .{ .err = SBI_ERR_INVALID_ADDRESS };
     if (addr < mem.fw_reserved_end or end > mem.ram_end or len > r.size + 4096)
         return .{ .err = SBI_ERR_INVALID_ADDRESS };
@@ -244,7 +244,7 @@ fn capsuleCall(addr: usize, len: usize) Ret {
     // change it. This is fine while capsules are unsigned.
     if (!vars.take()) return .{ .err = SBI_ERR_DENIED };
     defer vars.release();
-    return capsuleRet(capsule.apply(@as([*]const u8, @ptrFromInt(addr))[0..len]));
+    return capsuleRet(capsule.apply(@as([*]const u8, @ptrFromInt(addr))[0..len], .update_capsule));
 }
 
 fn capsuleRet(outcome: capsule.Outcome) Ret {

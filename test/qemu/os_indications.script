@@ -1,10 +1,11 @@
 # OsIndications bit 0 starts the setup entry, the Weir Shell for now. Weir
 # clears the bit first and keeps the other bits. This firmware has a store, so
-# Weir publishes OsIndicationsSupported with bit 0.
+# Weir publishes OsIndicationsSupported with bit 0, and bit 2 for the capsule
+# test region.
 timeout 120
 expect fs0:\>
 send vartest get OsIndicationsSupported
-expect OsIndicationsSupported attributes 0x6 data 0100000000000000
+expect OsIndicationsSupported attributes 0x6 data 0500000000000000
 send vartest set OsIndications 7 0300000000000000
 expect fs0:\>
 send reset -c

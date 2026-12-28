@@ -32,4 +32,16 @@ pub const Partition = struct {
         const at = std.math.add(u64, self.base_lba, lba) catch return false;
         return self.dev.readBlocks(at, count, buf);
     }
+
+    /// Write `count` blocks relative to the partition start. A read-only device gives false.
+    pub fn writeBlocks(self: *const Partition, lba: u64, count: u32, buf: []const u8) bool {
+        const end = std.math.add(u64, lba, count) catch return false;
+        if (end > self.num_blocks) return false;
+        const at = std.math.add(u64, self.base_lba, lba) catch return false;
+        return self.dev.writeBlocks(at, count, buf);
+    }
+
+    pub fn writable(self: *const Partition) bool {
+        return self.dev.writable();
+    }
 };

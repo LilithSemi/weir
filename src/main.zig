@@ -17,6 +17,7 @@ const var_store = @import("var/store.zig");
 const time = @import("time.zig");
 const manager = @import("boot/manager.zig");
 const boot_vars = @import("boot/vars.zig");
+const capsule_disk = @import("capsule/disk.zig");
 const hotkey = @import("boot/hotkey.zig");
 const image_boot = @import("boot/image_boot.zig");
 const privilege = @import("arch/riscv/mode.zig");
@@ -792,6 +793,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     const dtb_stable = if (dtb_copy_len == 0) dtb_eff else stableDtb(dtb_eff);
 
     boot_vars.publishOsIndicationsSupported();
+    capsule_disk.run();
     manager.registerApps();
     // A request from the OS for firmware setup goes first, then an RCP request
     // for the shell, then a key at boot.

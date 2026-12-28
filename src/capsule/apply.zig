@@ -147,11 +147,16 @@ fn writeRegion(image: []const u8) format.Status {
 pub const result_name = std.unicode.utf8ToUtf16LeStringLiteral("WeirCapsuleResult");
 const nv_bs: u32 = 0x3;
 
+/// Where the capsule comes from. A file on the ESP records a result also when
+/// it is not a Weir capsule, because Weir deletes the file.
+pub const Source = enum { update_capsule, disk };
+
 /// Checks the capsule, then erases, programs and reads back the image.
-pub fn apply(capsule: []const u8) Outcome {
+pub fn apply(capsule: []const u8, source: Source) Outcome {
     if (region == null) return .{ .status = .unsuccessful, .efi = .unsupported, .version = 0 };
     const checked = format.check(capsule, target) catch |err| {
-        if (err == error.NotFmp or err == error.WrongClass)
+        const foreign = err == error.NotFmp or err == error.WrongClass;
+        if (foreign and source == .update_capsule)
             return .{ .status = .invalid_format, .efi = .invalid_parameter, .version = 0 };
         return finish(.{ .status = format.statusOf(err), .efi = .invalid_parameter, .version = 0 });
     };

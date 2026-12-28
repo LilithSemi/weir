@@ -1,5 +1,6 @@
-//! Read-only FAT12/16/32 driver: open and read a file by path off an ESP, with
-//! LFN matching so paths like \EFI\BOOT\BOOTRISCV64.EFI resolve. Exposes fs.Fs.
+//! FAT12/16/32 driver: open and read a file by path off an ESP, with LFN
+//! matching so paths like \EFI\BOOT\BOOTRISCV64.EFI resolve, and delete a
+//! file. Exposes fs.Fs.
 
 const std = @import("std");
 const block = @import("../block/block.zig");
@@ -23,6 +24,7 @@ const State = struct {
     root_cluster: u32 = 0, // FAT32
     root_dir_sectors: u32 = 0, // FAT12/16
     root_dir_start: u32 = 0, // FAT12/16 first sector
+    max_cluster: u32 = 0,
     kind: Type = .fat32,
 };
 
@@ -34,13 +36,42 @@ var sector_buf: [512]u8 = undefined;
 // is the FAT-relative sector, 0xffffffff means invalid.
 var fat_cache_buf: [512]u8 = undefined;
 var fat_cache_rel: u32 = 0xffffffff;
+// A delete changes the cached sector, then writes it to each FAT copy when the
+// cache moves to a different sector.
+var fat_dirty = false;
+var fat_io_error = false;
 
 fn readFatSector(s: *const State, rel: u32) ?*[512]u8 {
     if (fat_cache_rel != rel) {
-        if (!s.part.readBlocks(s.first_fat_sector + rel, 1, &fat_cache_buf)) return null;
+        if (!flushFat(s)) return null;
+        if (!s.part.readBlocks(s.first_fat_sector + rel, 1, &fat_cache_buf)) {
+            fat_cache_rel = 0xffffffff;
+            fat_io_error = true;
+            return null;
+        }
         fat_cache_rel = rel;
     }
     return &fat_cache_buf;
+}
+
+fn flushFat(s: *const State) bool {
+    if (!fat_dirty) return true;
+    fat_dirty = false;
+    var copy: u32 = 0;
+    while (copy < s.num_fats) : (copy += 1) {
+        const lba = s.first_fat_sector + copy * s.fat_sectors + fat_cache_rel;
+        if (!s.part.writeBlocks(lba, 1, &fat_cache_buf)) {
+            fat_io_error = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+fn dropCache() void {
+    fat_cache_rel = 0xffffffff;
+    fat_dirty = false;
+    rr_valid = false;
 }
 
 fn clusterToSector(s: *const State, cluster: u32) u32 {
@@ -75,8 +106,10 @@ fn nextCluster(s: *const State, cluster: u32) u32 {
             const lo = buf[off % 512];
             const hi = if (off % 512 == 511) blk: {
                 var nb: [512]u8 = undefined;
-                if (!s.part.readBlocks(s.first_fat_sector + off / 512 + 1, 1, &nb))
+                if (!s.part.readBlocks(s.first_fat_sector + off / 512 + 1, 1, &nb)) {
+                    fat_io_error = true;
                     return 0xfff;
+                }
                 break :blk nb[0];
             } else buf[off % 512 + 1];
             const v = @as(u16, lo) | (@as(u16, hi) << 8);
@@ -124,9 +157,11 @@ pub fn mount(part: block.Partition) ?fs.Fs {
     // A zero 16-bit FAT size means FAT32 (it uses the 32-bit field). This is
     // reliable even for small volumes that the cluster-count rule would misjudge.
     s.kind = if (fat16_size == 0) .fat32 else if (clusters < 4085) .fat12 else .fat16;
+    s.max_cluster = clusters + 1;
 
     state = s;
     fat_cache_rel = 0xffffffff; // invalidate for the new volume
+    fat_dirty = false;
     rr_valid = false;
     return .{ .ctx = &state, .read_file = &readFileImpl };
 }
@@ -166,11 +201,30 @@ const Entry = struct { cluster: u32, size: u32, is_dir: bool };
 // Directory location: fixed FAT12/16 root region, or a cluster chain.
 const Dir = union(enum) { root16, chain: u32 };
 
+/// The place of one 32-byte directory entry.
+const Slot = struct { lba: u32, offset: u16 };
+
+/// The LFN entries of a file, then its short entry. 20 LFN entries hold the
+/// longest name.
+const Slots = struct {
+    items: [21]Slot = undefined,
+    len: usize = 0,
+
+    /// The last item stays free for the short entry.
+    fn add(slots: *Slots, slot: Slot) void {
+        if (slots.len + 1 >= slots.items.len) return;
+        slots.items[slots.len] = slot;
+        slots.len += 1;
+    }
+};
+
 /// Scan a directory for `name` (case-insensitive, matches LFN or short name).
-fn findInDir(s: *State, dir: Dir, name: []const u8) ?Entry {
+/// With `slots`, also give the places of the entries of the file.
+fn findInDir(s: *State, dir: Dir, name: []const u8, slots: ?*Slots) ?Entry {
     var lfn: [260]u8 = undefined; // reconstructed long name (ASCII subset)
     var lfn_len: usize = 0;
     var have_lfn = false;
+    var run: Slots = .{};
 
     var cluster: u32 = switch (dir) {
         .root16 => 0,
@@ -200,6 +254,7 @@ fn findInDir(s: *State, dir: Dir, name: []const u8) ?Entry {
             var e: usize = 0;
             while (e < 512) : (e += 32) {
                 const ent = sector_buf[e .. e + 32];
+                const slot: Slot = .{ .lba = sector + ss, .offset = @intCast(e) };
                 if (ent[0] == 0x00) return null; // end of directory
                 if (ent[0] == 0xe5) {
                     have_lfn = false;
@@ -209,6 +264,16 @@ fn findInDir(s: *State, dir: Dir, name: []const u8) ?Entry {
                 if (attr == 0x0f) {
                     // LFN fragment: 13 UTF-16 chars at fixed offsets, reversed order.
                     const seq = ent[0] & 0x1f;
+                    // Sequence 0 is not valid. The entry is an orphan.
+                    if (seq == 0) {
+                        have_lfn = false;
+                        continue;
+                    }
+                    if (ent[0] & 0x40 != 0 or !have_lfn) {
+                        run.len = 0;
+                        lfn_len = 0;
+                    }
+                    run.add(slot);
                     const pos = [13]usize{ 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
                     var tmp: [13]u8 = undefined;
                     var tn: usize = 0;
@@ -240,10 +305,17 @@ fn findInDir(s: *State, dir: Dir, name: []const u8) ?Entry {
                     .is_dir = attr & 0x10 != 0,
                 };
 
-                if (have_lfn and ieq(lfn[0..lfn_len], name)) return entry;
                 var sn: [13]u8 = undefined;
                 const snl = shortName(ent[0..11], &sn);
-                if (ieq(sn[0..snl], name)) return entry;
+                if ((have_lfn and ieq(lfn[0..lfn_len], name)) or ieq(sn[0..snl], name)) {
+                    if (slots) |out| {
+                        if (!have_lfn) run.len = 0;
+                        run.items[run.len] = slot;
+                        run.len += 1;
+                        out.* = run;
+                    }
+                    return entry;
+                }
                 have_lfn = false;
             }
         }
@@ -313,8 +385,13 @@ fn scan(s: *State, loc: Loc, want_index: ?usize, want_name: ?[]const u8, out: *D
                 const attr = ent[11];
                 if (attr == 0x0f) {
                     const seq = ent[0] & 0x1f;
+                    if (seq == 0) {
+                        have_lfn = false;
+                        continue;
+                    }
                     const pos = [13]usize{ 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
                     const base = (seq - 1) * 13;
+                    if (ent[0] & 0x40 != 0 or !have_lfn) lfn_units = 0;
                     var k: usize = 0;
                     for (pos) |p| {
                         const ch = @as(u16, ent[p]) | (@as(u16, ent[p + 1]) << 8);
@@ -324,7 +401,11 @@ fn scan(s: *State, loc: Loc, want_index: ?usize, want_name: ?[]const u8, out: *D
                         }
                         k += 1;
                     }
-                    if (ent[0] & 0x40 != 0 and lfn_units == 0) lfn_units = base + 13;
+                    // A name that fills the last entry has no null on the disk.
+                    if (ent[0] & 0x40 != 0 and lfn_units == 0 and base + 13 < lfn.len) {
+                        lfn[base + 13] = 0;
+                        lfn_units = base + 14;
+                    }
                     have_lfn = true;
                     continue;
                 }
@@ -526,12 +607,12 @@ pub fn readRegion(start_cluster: u32, size: u32, offset: u64, buf: []u8) usize {
 
 /// Resolve `path` to a regular file's directory entry on the mounted volume, or
 /// null if a component is missing or the final component is a directory.
-fn resolve(s: *State, path: []const u8) ?Entry {
+fn resolve(s: *State, path: []const u8, slots: ?*Slots) ?Entry {
     var dir: Dir = if (s.kind == .fat32) .{ .chain = s.root_cluster } else .root16;
     var it = std.mem.tokenizeAny(u8, path, "/\\");
     var entry: ?Entry = null;
     while (it.next()) |comp| {
-        const found = findInDir(s, dir, comp) orelse return null;
+        const found = findInDir(s, dir, comp, slots) orelse return null;
         if (it.peek() != null) {
             if (!found.is_dir) return null;
             dir = .{ .chain = found.cluster };
@@ -545,7 +626,7 @@ fn resolve(s: *State, path: []const u8) ?Entry {
 
 fn readFileImpl(ctx: *anyopaque, path: []const u8, buf: []u8) ?usize {
     const s: *State = @ptrCast(@alignCast(ctx));
-    const f = resolve(s, path) orelse return null;
+    const f = resolve(s, path, null) orelse return null;
     if (f.size > buf.len) return null;
 
     const result = readRegionImpl(f.cluster, f.size, 0, buf);
@@ -558,7 +639,7 @@ fn readFileImpl(ctx: *anyopaque, path: []const u8, buf: []u8) ?usize {
 /// File size in bytes of `path` on the mounted volume, or null if absent. The
 /// boot-services LoadImage sizes its read buffer with this.
 pub fn fileSize(path: []const u8) ?u32 {
-    return (resolve(&state, path) orelse return null).size;
+    return (resolve(&state, path, null) orelse return null).size;
 }
 
 /// Read the whole file at `path` on the mounted volume into `buf`. Same contract
@@ -571,8 +652,74 @@ pub fn readFile(path: []const u8, buf: []u8) ?usize {
 /// or the whole file when it is shorter. Returns the bytes read, or null when
 /// the file is not there or the read fails.
 pub fn readHead(path: []const u8, buf: []u8) ?usize {
-    const f = resolve(&state, path) orelse return null;
+    const f = resolve(&state, path, null) orelse return null;
     const result = readRegionImpl(f.cluster, f.size, 0, buf);
     if (result.io_error) return null;
     return result.bytes;
+}
+
+/// Delete the file at `path` on the mounted volume. Weir frees its directory
+/// entries first, then its clusters in each FAT copy, so a power loss can lose
+/// clusters but not link them to two files. False when the device cannot
+/// write, the file is not there or a write fails.
+pub fn deleteFile(path: []const u8) bool {
+    const s = &state;
+    if (!s.part.writable()) return false;
+    var slots: Slots = .{};
+    const f = resolve(s, path, &slots) orelse return false;
+    defer dropCache();
+    fat_io_error = false;
+    for (slots.items[0..slots.len]) |slot| {
+        if (!s.part.readBlocks(slot.lba, 1, &sector_buf)) return false;
+        sector_buf[slot.offset] = 0xe5;
+        if (!s.part.writeBlocks(slot.lba, 1, &sector_buf)) return false;
+    }
+    return freeChain(s, f.cluster);
+}
+
+fn freeChain(s: *State, first: u32) bool {
+    var cluster = first;
+    var count: u32 = 0;
+    while (cluster >= 2 and cluster <= s.max_cluster and count < s.max_cluster) : (count += 1) {
+        const next = nextCluster(s, cluster);
+        if (!putFat(s, cluster, 0)) return false;
+        cluster = next;
+    }
+    return flushFat(s) and !fat_io_error;
+}
+
+/// Set the FAT entry of `cluster` in the cached sector. The high 4 bits of a
+/// FAT32 entry stay.
+fn putFat(s: *State, cluster: u32, value: u32) bool {
+    var bytes: [4]u8 = undefined;
+    var keep: [4]u8 = @splat(0);
+    var offset: u32 = 0;
+    var len: usize = 2;
+    switch (s.kind) {
+        .fat32 => {
+            offset = cluster * 4;
+            len = 4;
+            std.mem.writeInt(u32, &bytes, value & 0x0fffffff, .little);
+            keep[3] = 0xf0;
+        },
+        .fat16 => {
+            offset = cluster * 2;
+            std.mem.writeInt(u16, bytes[0..2], @truncate(value), .little);
+        },
+        .fat12 => {
+            offset = cluster + cluster / 2;
+            const v: u16 = @truncate(value & 0xfff);
+            const odd = cluster & 1 != 0;
+            std.mem.writeInt(u16, bytes[0..2], if (odd) v << 4 else v, .little);
+            keep[0] = if (odd) 0x0f else 0x00;
+            keep[1] = if (odd) 0x00 else 0xf0;
+        },
+    }
+    for (bytes[0..len], keep[0..len], 0..) |bits, mask, i| {
+        const at = offset + @as(u32, @intCast(i));
+        const buf = readFatSector(s, at / 512) orelse return false;
+        buf[at % 512] = (buf[at % 512] & mask) | bits;
+        fat_dirty = true;
+    }
+    return true;
 }

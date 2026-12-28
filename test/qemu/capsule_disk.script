@@ -1,0 +1,37 @@
+# A capsule on the ESP: OsIndications bit 2 makes Weir apply it at boot,
+# delete the file and reset. The bit is clear after it. NOTES.TXT is not a
+# capsule: it gets invalid_format and Weir deletes it too.
+timeout 60
+expect fs0:\>
+send vartest get OsIndicationsSupported
+expect OsIndicationsSupported attributes 0x6 data 0500000000000000
+send ls fs1:\EFI\UpdateCapsule
+expect WEIR.CAP
+expect NOTES.TXT
+expect fs0:\>
+send vartest set OsIndications 7 0400000000000000
+expect fs0:\>
+send reset -c
+expect [capsule] OsIndications asks for the capsules on the ESP
+expect [capsule] apply \EFI\UpdateCapsule\NOTES.TXT
+expect [capsule] invalid_format version 0
+expect [capsule] apply \EFI\UpdateCapsule\WEIR.CAP
+timeout 300
+expect [capsule] success version 100
+expect [capsule] 2 capsules done, reset
+timeout 60
+expect [var] cfi flash store @ 22000000
+absent [capsule] apply
+expect fs0:\>
+send capsuletest esrt
+expect esrt version 100 last 100 status 0
+send vartest get OsIndications
+expect OsIndications not_found
+expect fs0:\>
+# The runner keeps one absent text, so each name gets its own ls.
+send ls fs1:\EFI\UpdateCapsule
+absent NOTES.TXT
+expect fs0:\>
+send ls fs1:\EFI\UpdateCapsule
+absent WEIR.CAP
+expect fs0:\>

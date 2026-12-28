@@ -90,3 +90,17 @@ starts. After ExitBootServices, UpdateCapsule and QueryCapsuleCapabilities give
 size plus 4 KiB and a cold reset. The ESRT has one entry. Its last attempt
 version and status come from the `WeirCapsuleResult` variable, which M-mode
 writes after each capsule. With no variable, both are 0.
+
+### Capsule on disk
+
+When Weir has a firmware region, OsIndicationsSupported has bit 2,
+`EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED`. The OS puts a capsule in
+`\EFI\UpdateCapsule` on the ESP and sets bit 2 in OsIndications. At the next
+boot, Weir clears the bit, then applies the capsules from the ESP of each disk.
+On each ESP, Weir takes at most 8 files in directory order, then sorts them by
+name and applies them in that order. The other files wait until the OS sets
+bit 2 again. Weir deletes each file after it tries it, also when the capsule
+fails, and keeps the result in `WeirCapsuleResult`. A file that is not a Weir
+capsule gets `invalid_format`. After one or more files, Weir does a cold reset.
+A file that is larger than the staging buffer stays and Weir does not try it.
+The ESP must be on a disk that Weir can write.

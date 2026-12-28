@@ -605,6 +605,13 @@ pub fn build(b: *std.Build) void {
     });
     fat_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fat_test_mod })).step);
+    const fat_delete_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/fat_delete_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    fat_delete_test_mod.addImport("conduit", conduit_host);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fat_delete_test_mod })).step);
     const update_test_mod = b.createModule(.{
         .root_source_file = b.path("src/update/serial.zig"),
         .target = b.graph.host,
@@ -883,7 +890,7 @@ pub fn build(b: *std.Build) void {
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
     // blank flash for the store, and the GPT disk. The disk is read only, so
-    // the scripts can share it.
+    // the scripts can share it. capsule_disk.script writes its own disk.
     const vars_pack = b.addRunArtifact(appfs_pack);
     const vars_apps = vars_pack.addOutputFileArg("weir-vars-test.img");
     vars_pack.addArg("EFI\\apps\\shell.efi");
@@ -903,6 +910,20 @@ pub fn build(b: *std.Build) void {
         .{ .name = "capsule", .module = capsule_mod },
     }));
     const vars_bin = testFirmware(b, mod, main_ld, "weir-vars-test", vars_apps, .{ .capsule_test_region = true });
+    // capsule_disk.script: an ESP with a capsule that Weir deletes, so each run makes it again.
+    // NOTES.TXT is not a capsule and sorts before WEIR.CAP, so the good result is the last.
+    const capsule_esp_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 8M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 14302 -h 1 -s 32 -v CAPESP :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/UpdateCapsule && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/UpdateCapsule/weir.cap && mcopy -i \"$0@@1M\" \"$2\" ::/EFI/UpdateCapsule/notes.txt",
+    });
+    capsule_esp_disk.has_side_effects = true;
+    const capsule_esp_img = capsule_esp_disk.addOutputFileArg("capsule_esp.img");
+    capsule_esp_disk.addFileArg(capsule_file);
+    // Longer than a capsule header, so the check stops at the GUID.
+    capsule_esp_disk.addFileArg(b.addWriteFiles().add("notes.txt", "This text file is not a capsule. Weir deletes it.\n"));
     // fwsetup.script: the variable store with the Weir Shell, vartest, argtest
     // and the setup app.
     const setup_pack = b.addRunArtifact(appfs_pack);
@@ -916,7 +937,7 @@ pub fn build(b: *std.Build) void {
     setup_pack.addArg("EFI\\apps\\vartest.efi");
     setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, .{});
-    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script", "capsule.script" };
+    const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script", "capsule.script", "capsule_disk.script" };
     // A tree with an APLIC runs aia.script and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {
         .cwd_relative => |path| blk: {
@@ -1028,7 +1049,11 @@ pub fn build(b: *std.Build) void {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("if=pflash,unit=1,format=raw,file=", blankFlash(b, name));
                 run_script.addArg("-drive");
-                run_script.addPrefixedFileArg("format=raw,if=none,id=disk,readonly=on,file=", gpt_img);
+                if (std.mem.eql(u8, name, "capsule_disk.script")) {
+                    run_script.addPrefixedFileArg("format=raw,if=none,id=disk,file=", capsule_esp_img);
+                } else {
+                    run_script.addPrefixedFileArg("format=raw,if=none,id=disk,readonly=on,file=", gpt_img);
+                }
                 run_script.addArgs(&.{ "-device", "virtio-blk-device,drive=disk" });
             }
             qemu_test_step.dependOn(&run_script.step);
