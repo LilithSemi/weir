@@ -3,6 +3,8 @@
 
 const std = @import("std");
 pub const smbios = @import("smbios.zig");
+pub const fdt = @import("fdt.zig");
+pub const disks = @import("disks.zig");
 
 pub const max_entries = 16;
 const max_order = 64;
@@ -58,6 +60,9 @@ pub const SaveError = error{ BootOrder, Timeout, BootNext, BootOption };
 
 pub const Model = struct {
     info: smbios.Info = .{},
+    facts: fdt.Facts = .{},
+    disks: [8]disks.Disk = undefined,
+    disk_count: u8 = 0,
     entries: [max_entries]Entry = undefined,
     count: usize = 0,
     order: [max_order]u16 = undefined,

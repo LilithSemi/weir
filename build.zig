@@ -333,7 +333,14 @@ pub fn build(b: *std.Build) void {
         .target = app_target,
         .optimize = .ReleaseSmall,
         .uefi_entry = .{ .own_main = b.path("apps/fwsetup/main.zig") },
-        .imports = &.{.{ .name = "load_option", .module = app_build.load_option }},
+        .imports = &.{
+            .{ .name = "load_option", .module = app_build.load_option },
+            .{ .name = "devpath", .module = b.createModule(.{
+                .root_source_file = b.path("apps/common/devpath.zig"),
+                .target = app_target,
+                .optimize = .ReleaseSmall,
+            }) },
+        },
     }).efi;
     {
         for (app_names) |name| {
@@ -527,6 +534,8 @@ pub fn build(b: *std.Build) void {
     const pure_tests = [_][]const u8{
         "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",
+        "apps/fwsetup/disks.zig",
+        "apps/fwsetup/fdt.zig",
         "apps/fwsetup/model.zig",
         "apps/fwsetup/smbios.zig",
         "apps/fwsetup/text.zig",

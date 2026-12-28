@@ -8,6 +8,9 @@ const load_option = @import("load_option");
 const model = @import("model.zig");
 const text = @import("text.zig");
 const smbios = model.smbios;
+const fdt = model.fdt;
+const disks = model.disks;
+const devpath = @import("devpath");
 const phantom = @import("phantom");
 const ui = @import("ui.zig");
 
@@ -41,7 +44,7 @@ pub fn main() Status {
     const st = efi.system_table;
     const bs = st.boot_services orelse return .aborted;
     const con_in = st.con_in orelse return .aborted;
-    state.info = systemInfo();
+    systemInfo(&state, bs);
     state.load(store(st.runtime_services));
     text.draw(out, &state);
     key_ctx = .{ .out = out, .rs = st.runtime_services };
@@ -131,17 +134,69 @@ pub fn keyFromScan(scan: u16, char: u16) ?model.Key {
     };
 }
 
-fn systemInfo() smbios.Info {
+fn systemInfo(m: *model.Model, bs: *efi.tables.BootServices) void {
     const st = efi.system_table;
     for (st.configuration_table[0..st.number_of_table_entries]) |entry| {
-        if (!entry.vendor_guid.eql(smbios3_guid)) continue;
-        const ep: [*]const u8 = @ptrCast(entry.vendor_table);
-        const t = smbios.entryTable(ep[0..0x18]) orelse return .{};
-        if (t.address == 0) return .{};
-        const table: [*]const u8 = @ptrFromInt(t.address);
-        return smbios.read(table[0..t.len]);
+        const ptr: [*]const u8 = @ptrCast(entry.vendor_table);
+        if (entry.vendor_guid.eql(smbios3_guid)) {
+            const t = smbios.entryTable(ptr[0..0x18]) orelse continue;
+            if (t.address == 0) continue;
+            const table: [*]const u8 = @ptrFromInt(t.address);
+            m.info = smbios.read(table[0..t.len]);
+        } else if (entry.vendor_guid.eql(device_tree_guid)) {
+            const total = std.mem.readInt(u32, ptr[4..8], .big);
+            m.facts = fdt.read(ptr[0..@min(total, fdt_max)], &isa_buf);
+        }
     }
-    return .{};
+    listDisks(m, bs);
+}
+
+const device_tree_guid = efi.Guid{
+    .time_low = 0xb1b621d5,
+    .time_mid = 0xf19c,
+    .time_high_and_version = 0x41a5,
+    .clock_seq_high_and_reserved = 0x83,
+    .clock_seq_low = 0x0b,
+    .node = .{ 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 },
+};
+const fdt_max = 1 << 20;
+const path_max = 4096;
+var isa_buf: [512]u8 = undefined;
+
+/// Lists the whole disks. A disk has an ESP when a volume path starts with
+/// the disk path.
+fn listDisks(m: *model.Model, bs: *efi.tables.BootServices) void {
+    var volumes: [16][]const u8 = undefined;
+    var volume_count: usize = 0;
+    const fs_handles = bs.locateHandleBuffer(.{ .by_protocol = &efi.protocol.SimpleFileSystem.guid }) catch null;
+    defer if (fs_handles) |h| bs.freePool(@ptrCast(@alignCast(h.ptr))) catch {};
+    for (fs_handles orelse &.{}) |h| {
+        if (volume_count == volumes.len) break;
+        const dp = (bs.handleProtocol(efi.protocol.DevicePath, h) catch null) orelse continue;
+        volumes[volume_count] = devpath.instance(@ptrCast(dp), path_max) orelse continue;
+        volume_count += 1;
+    }
+    const bio_handles = bs.locateHandleBuffer(.{ .by_protocol = &efi.protocol.BlockIo.guid }) catch null;
+    defer if (bio_handles) |h| bs.freePool(@ptrCast(@alignCast(h.ptr))) catch {};
+    for (bio_handles orelse &.{}) |h| {
+        if (m.disk_count == m.disks.len) break;
+        const bio = (bs.handleProtocol(efi.protocol.BlockIo, h) catch null) orelse continue;
+        const media = bio.media;
+        if (media.logical_partition or !media.media_present) continue;
+        var esp = false;
+        if (bs.handleProtocol(efi.protocol.DevicePath, h) catch null) |dp| {
+            if (devpath.instance(@ptrCast(dp), path_max)) |nodes| {
+                for (volumes[0..volume_count]) |v| esp = esp or disks.onDisk(nodes, v);
+            }
+        }
+        m.disks[m.disk_count] = .{
+            .blocks = media.last_block +| 1,
+            .block_size = media.block_size,
+            .removable = media.removable_media,
+            .esp = esp,
+        };
+        m.disk_count += 1;
+    }
 }
 
 fn store(rs: *RuntimeServices) model.Store {

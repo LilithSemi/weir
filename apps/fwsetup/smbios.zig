@@ -3,6 +3,11 @@
 
 const std = @import("std");
 
+pub const Dimm = struct { locator: []const u8, size_mib: u64, maker: []const u8, part: []const u8, serial: []const u8, ranks: u4 };
+
+/// An onboard device. `kind` is the SMBIOS device type without the enabled bit.
+pub const Onboard = struct { designation: []const u8, kind: u8, enabled: bool };
+
 pub const Info = struct {
     vendor: []const u8 = "",
     version: []const u8 = "",
@@ -12,6 +17,12 @@ pub const Info = struct {
     cpu: []const u8 = "",
     harts: u16 = 0,
     ram_mib: u64 = 0,
+    dimms: [4]Dimm = undefined,
+    dimm_count: u8 = 0,
+    onboard: [8]Onboard = undefined,
+    onboard_count: u8 = 0,
+    l1i_kib: u32 = 0,
+    l1d_kib: u32 = 0,
 };
 
 pub const Table = struct { address: u64, len: u32 };
@@ -47,8 +58,9 @@ const Walk = struct {
     }
 };
 
-/// The string that the index byte at `offset` of a structure names. The
-/// index counts from 1. An index of 0 or past the end gives "".
+/// The string that the index byte at `offset` of a structure names, less
+/// trailing spaces and NULs. The index counts from 1. An index of 0 or past
+/// the end gives "".
 fn string(s: Structure, offset: usize) []const u8 {
     if (offset >= s.formatted.len) return "";
     const index = s.formatted[offset];
@@ -56,7 +68,7 @@ fn string(s: Structure, offset: usize) []const u8 {
     var it = std.mem.splitScalar(u8, s.strings, 0);
     var n: u8 = 1;
     while (it.next()) |text| : (n += 1) {
-        if (n == index) return text;
+        if (n == index) return std.mem.trimEnd(u8, text, " \x00");
     }
     return "";
 }
@@ -80,6 +92,17 @@ fn deviceMib(s: Structure) u64 {
     return size;
 }
 
+/// Installed cache size in KiB. Size 2 is read when the record has it. Its
+/// top bit, or bit 15 of the old field, marks 64 KiB units.
+fn cacheKib(s: Structure) u32 {
+    if (s.formatted.len >= 0x1b) {
+        const size = word(s, u32, 0x17);
+        return if (size & 0x8000_0000 != 0) (size & 0x7fff_ffff) *| 64 else size;
+    }
+    const size = word(s, u16, 0x09);
+    return if (size & 0x8000 != 0) @as(u32, size & 0x7fff) * 64 else size;
+}
+
 pub fn read(table: []const u8) Info {
     var info: Info = .{};
     var w: Walk = .{ .table = table };
@@ -98,7 +121,44 @@ pub fn read(table: []const u8) Info {
             const threads = byte(s, 0x25);
             info.harts +|= if (threads != 0) threads else 1;
         },
-        17 => info.ram_mib += deviceMib(s),
+        7 => {
+            // Bits 2:0 of the configuration give the level less 1.
+            if (word(s, u16, 0x05) & 0x7 != 0) continue;
+            const kib = cacheKib(s);
+            switch (byte(s, 0x11)) {
+                3 => if (info.l1i_kib == 0) {
+                    info.l1i_kib = kib;
+                },
+                4 => if (info.l1d_kib == 0) {
+                    info.l1d_kib = kib;
+                },
+                else => {},
+            }
+        },
+        17 => {
+            const mib = deviceMib(s);
+            info.ram_mib += mib;
+            if (info.dimm_count == info.dimms.len) continue;
+            info.dimms[info.dimm_count] = .{
+                .locator = string(s, 0x10),
+                .size_mib = mib,
+                .maker = string(s, 0x17),
+                .part = string(s, 0x1a),
+                .serial = string(s, 0x18),
+                .ranks = @truncate(byte(s, 0x1b)),
+            };
+            info.dimm_count += 1;
+        },
+        41 => {
+            if (info.onboard_count == info.onboard.len) continue;
+            const kind = byte(s, 0x05);
+            info.onboard[info.onboard_count] = .{
+                .designation = string(s, 0x04),
+                .kind = kind & 0x7f,
+                .enabled = kind & 0x80 != 0,
+            };
+            info.onboard_count += 1;
+        },
         else => {},
     };
     return info;
@@ -125,10 +185,91 @@ const sample = blk: {
     t17[1] = 0x28;
     std.mem.writeInt(u16, t17[0x0c..0x0e], 0x7fff, .little);
     std.mem.writeInt(u32, t17[0x1c..0x20], 2048, .little);
-    const t17s = t17 ++ "\x00\x00".*;
+    t17[0x10] = 1;
+    t17[0x17] = 2;
+    t17[0x18] = 3;
+    t17[0x1a] = 4;
+    t17[0x1b] = 0x12;
+    const t17s = t17 ++ "DIMM0\x00Kingston    \x00A1B2C3D4\x00KVR16S11/8  \x00\x00".*;
+    var m17 = @as([0x1c]u8, @splat(0));
+    m17[0] = 17;
+    m17[1] = 0x1c;
+    std.mem.writeInt(u16, m17[0x0c..0x0e], 1024, .little);
+    m17[0x10] = 1;
+    m17[0x17] = 2;
+    m17[0x1a] = 3;
+    const m17s = m17 ++ "U1\x00Unknown\x00Unknown\x00\x00".*;
+    const t41a = [_]u8{ 41, 0x0b, 0, 0, 1, 0x85, 1, 0xff, 0xff, 0xff, 0xff } ++ "eth0\x00\x00".*;
+    const t41b = [_]u8{ 41, 0x0b, 0, 0, 1, 0x0b, 1, 0xff, 0xff, 0xff, 0xff } ++ "wlan0\x00\x00".*;
+    var l1i = @as([0x1b]u8, @splat(0));
+    l1i[0] = 7;
+    l1i[1] = 0x1b;
+    l1i[0x11] = 3;
+    std.mem.writeInt(u16, l1i[0x09..0x0b], 32, .little);
+    std.mem.writeInt(u32, l1i[0x17..0x1b], 32, .little);
+    // An SMBIOS 2.x record with no size 2 field, in 64 KiB units.
+    var l1d = @as([0x13]u8, @splat(0));
+    l1d[0] = 7;
+    l1d[1] = 0x13;
+    l1d[0x11] = 4;
+    std.mem.writeInt(u16, l1d[0x09..0x0b], 0x8001, .little);
+    var l2 = l1i;
+    l2[0x05] = 1;
+    l2[0x11] = 4;
     const end = [_]u8{ 127, 4, 0, 0, 0, 0 };
-    break :blk t0 ++ t1s ++ t4s ++ t17s ++ end;
+    break :blk t0 ++ t1s ++ t4s ++ t17s ++ m17s ++ t41a ++ t41b ++ l1i ++ "\x00\x00".* ++ l1d ++ "\x00\x00".* ++ l2 ++ "\x00\x00".* ++ end;
 };
+
+test "each type 17 gives a DIMM with trimmed strings and its ranks" {
+    const info = read(&sample);
+    try testing.expectEqual(@as(u8, 2), info.dimm_count);
+    const a = info.dimms[0];
+    try testing.expectEqualStrings("DIMM0", a.locator);
+    try testing.expectEqual(@as(u64, 2048), a.size_mib);
+    try testing.expectEqualStrings("Kingston", a.maker);
+    try testing.expectEqualStrings("KVR16S11/8", a.part);
+    try testing.expectEqualStrings("A1B2C3D4", a.serial);
+    try testing.expectEqual(@as(u4, 2), a.ranks);
+    const b = info.dimms[1];
+    try testing.expectEqualStrings("U1", b.locator);
+    try testing.expectEqual(@as(u64, 1024), b.size_mib);
+    try testing.expectEqualStrings("Unknown", b.maker);
+    try testing.expectEqualStrings("Unknown", b.part);
+    try testing.expectEqualStrings("", b.serial);
+    try testing.expectEqual(@as(u4, 0), b.ranks);
+}
+
+test "each type 41 gives an onboard device with its kind and enabled bit" {
+    const info = read(&sample);
+    try testing.expectEqual(@as(u8, 2), info.onboard_count);
+    try testing.expectEqualStrings("eth0", info.onboard[0].designation);
+    try testing.expectEqual(@as(u8, 0x05), info.onboard[0].kind);
+    try testing.expect(info.onboard[0].enabled);
+    try testing.expectEqualStrings("wlan0", info.onboard[1].designation);
+    try testing.expectEqual(@as(u8, 0x0b), info.onboard[1].kind);
+    try testing.expect(!info.onboard[1].enabled);
+}
+
+test "the level 1 type 7 records give the instruction and data cache sizes" {
+    const info = read(&sample);
+    try testing.expectEqual(@as(u32, 32), info.l1i_kib);
+    try testing.expectEqual(@as(u32, 64), info.l1d_kib);
+}
+
+test "more DIMMs than the list holds are not kept" {
+    var table: [5 * 0x1e + 6]u8 = undefined;
+    for (0..5) |i| {
+        const rec = table[i * 0x1e ..][0..0x1e];
+        @memset(rec, 0);
+        rec[0] = 17;
+        rec[1] = 0x1c;
+        std.mem.writeInt(u16, rec[0x0c..0x0e], 512, .little);
+    }
+    @memcpy(table[5 * 0x1e ..], &[_]u8{ 127, 4, 0, 0, 0, 0 });
+    const info = read(&table);
+    try testing.expectEqual(@as(u8, 4), info.dimm_count);
+    try testing.expectEqual(@as(u64, 5 * 512), info.ram_mib);
+}
 
 test "the facts come from types 0, 1, 4 and 17" {
     const info = read(&sample);
@@ -139,7 +280,7 @@ test "the facts come from types 0, 1, 4 and 17" {
     try testing.expectEqualStrings("KC705", info.product);
     try testing.expectEqualStrings("River rc1", info.cpu);
     try testing.expectEqual(@as(u16, 2), info.harts);
-    try testing.expectEqual(@as(u64, 2048), info.ram_mib);
+    try testing.expectEqual(@as(u64, 3072), info.ram_mib);
 }
 
 test "a cut table gives what was read before the cut" {
