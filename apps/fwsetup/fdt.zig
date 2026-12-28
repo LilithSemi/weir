@@ -134,7 +134,7 @@ fn property(n: *Node, name: []const u8, value: []const u8) void {
             if (std.mem.eql(u8, c, "espressif,esp-at")) n.esp_at = true;
         }
     } else if (std.mem.eql(u8, name, "status")) {
-        n.disabled = std.mem.eql(u8, text, "disabled");
+        n.disabled = std.mem.eql(u8, text, "disabled") or std.mem.eql(u8, text, "fail") or std.mem.startsWith(u8, text, "fail-");
     } else if (std.mem.eql(u8, name, "riscv,isa")) {
         n.isa = text;
     } else if (std.mem.eql(u8, name, "riscv,isa-base")) {
@@ -164,8 +164,8 @@ fn addMac(f: *Facts, n: Node) void {
 }
 
 /// The ISA string from `riscv,isa-base` and the `riscv,isa-extensions` list:
-/// the single letters first, then each longer name after a "_". Gives ""
-/// when `out` is too small.
+/// the single letters first, then each longer name after a "_". It stops at
+/// the last whole name that fits in `out`.
 fn buildIsa(base: []const u8, exts: []const u8, out: []u8) []const u8 {
     if (base.len == 0 or base.len > out.len) return "";
     @memcpy(out[0..base.len], base);
@@ -176,7 +176,7 @@ fn buildIsa(base: []const u8, exts: []const u8, out: []u8) []const u8 {
             if (ext.len == 0 or (ext.len == 1) != letters) continue;
             if (letters and std.mem.indexOfScalar(u8, out[@min(4, len)..len], ext[0]) != null) continue;
             const sep: usize = if (letters) 0 else 1;
-            if (out.len - len < ext.len + sep) return "";
+            if (out.len - len < ext.len + sep) return out[0..len];
             if (!letters) out[len] = '_';
             @memcpy(out[len + sep ..][0..ext.len], ext);
             len += ext.len + sep;
@@ -304,12 +304,46 @@ test "the ISA is built from the base and the extensions when riscv,isa is absent
     t.end();
     var buf: [1024]u8 = undefined;
     var isa: [64]u8 = undefined;
-    const f = read(t.blob(&buf), &isa);
+    const blob = t.blob(&buf);
+    const f = read(blob, &isa);
     try testing.expectEqualStrings("rv64imac_zicsr_zifencei", f.isa);
     try testing.expect(!f.wifi);
     try testing.expectEqual(@as(u8, 0), f.mac_count);
-    var small: [8]u8 = undefined;
-    try testing.expectEqualStrings("", read(t.blob(&buf), &small).isa);
+    var small: [12]u8 = undefined;
+    try testing.expectEqualStrings("rv64imac", read(blob, &small).isa);
+    var tiny: [4]u8 = undefined;
+    try testing.expectEqualStrings("", read(blob, &tiny).isa);
+}
+
+test "a node with a fail status gives no MAC" {
+    for ([_][]const u8{ "fail\x00", "fail-sss\x00", "disabled\x00" }) |status| {
+        var t: TestTree = .{};
+        t.begin("");
+        t.begin("ethernet@40000000");
+        t.prop("compatible", "harbor,ethernet-1\x00");
+        t.prop("status", status);
+        t.prop("local-mac-address", &.{ 0x02, 0, 0, 0, 0, 1 });
+        t.end();
+        t.end();
+        var buf: [1024]u8 = undefined;
+        var isa: [64]u8 = undefined;
+        try testing.expectEqual(@as(u8, 0), read(t.blob(&buf), &isa).mac_count);
+    }
+}
+
+test "any one byte of the tree set to an edge value reads without a safety panic" {
+    var buf: [2048]u8 = undefined;
+    var isa: [64]u8 = undefined;
+    const sample = sampleTree(&buf);
+    var copy: [2048]u8 = undefined;
+    for (0..sample.len) |i| {
+        for ([_]u8{ 0x00, 0x01, 0x03, 0x09, 0x7f, 0x80, 0xfe, 0xff }) |v| {
+            @memcpy(copy[0..sample.len], sample);
+            copy[i] = v;
+            _ = read(copy[0..sample.len], &isa);
+            _ = read(copy[0..sample.len], isa[0..0]);
+        }
+    }
 }
 
 test "a truncated or bad blob gives empty facts" {

@@ -178,17 +178,23 @@ fn listDisks(m: *model.Model, bs: *efi.tables.BootServices) void {
     }
     const bio_handles = bs.locateHandleBuffer(.{ .by_protocol = &efi.protocol.BlockIo.guid }) catch null;
     defer if (bio_handles) |h| bs.freePool(@ptrCast(@alignCast(h.ptr))) catch {};
+    var paths: [32][]const u8 = undefined;
+    var medias: [32]*efi.protocol.BlockIo.BlockMedia = undefined;
+    var count: usize = 0;
     for (bio_handles orelse &.{}) |h| {
-        if (m.disk_count == m.disks.len) break;
+        if (count == paths.len) break;
         const bio = (bs.handleProtocol(efi.protocol.BlockIo, h) catch null) orelse continue;
-        const media = bio.media;
-        if (media.logical_partition or !media.media_present) continue;
+        if (bio.media.logical_partition or !bio.media.media_present) continue;
+        const dp = bs.handleProtocol(efi.protocol.DevicePath, h) catch null;
+        paths[count] = if (dp) |p| devpath.instance(@ptrCast(p), path_max) orelse &.{} else &.{};
+        medias[count] = bio.media;
+        count += 1;
+    }
+    for (paths[0..count], medias[0..count], 0..) |nodes, media, i| {
+        if (m.disk_count == m.disks.len) break;
+        if (!disks.isWhole(paths[0..count], i)) continue;
         var esp = false;
-        if (bs.handleProtocol(efi.protocol.DevicePath, h) catch null) |dp| {
-            if (devpath.instance(@ptrCast(dp), path_max)) |nodes| {
-                for (volumes[0..volume_count]) |v| esp = esp or disks.onDisk(nodes, v);
-            }
-        }
+        for (volumes[0..volume_count]) |v| esp = esp or disks.onDisk(nodes, v);
         m.disks[m.disk_count] = .{
             .blocks = media.last_block +| 1,
             .block_size = media.block_size,
