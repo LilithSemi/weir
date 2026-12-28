@@ -1282,8 +1282,16 @@ fn fillKeys() void {
     var chunk: [keys.Queue.capacity]u8 = undefined;
     const len = console.readInto(chunk[0..key_queue.free()]);
     const quiet = timerTicks(keys.sequence_window_us * 10);
-    key_queue.add(chunk[0..len], console.takeLost(), clint.time(), quiet);
+    const lost = console.takeLost();
+    if (lost and !lost_reported) {
+        lost_reported = true;
+        console.out.writeAll("[console] input lost, keys dropped\n") catch {};
+    }
+    key_queue.add(chunk[0..len], lost, clint.time(), quiet);
 }
+
+// Set after the first input loss of a boot, so that the message comes once.
+var lost_reported = false;
 
 /// True when console input is waiting. Drains the UART into the queue first.
 fn keyReady() bool {

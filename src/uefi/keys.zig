@@ -197,6 +197,8 @@ test "the drain tail is open only inside an escape sequence" {
 
 /// The console bytes that wait to become keys. An arrow key comes as some
 /// bytes (ESC [ A), so the queue keeps them until they make a full key.
+/// After a loss, the queue also drops the bytes that come before the line is
+/// quiet for the window, and a new key in them is lost.
 pub const Queue = struct {
     buf: [capacity]u8 = undefined,
     len: usize = 0,
@@ -286,9 +288,9 @@ test "a held F2 that overran the UART gives no escape key" {
     var q: Queue = .{};
     var scans: [8]u16 = undefined;
     q.add("\x1bOQ\x1bOQ\x1bO", true, 100, 10);
-    for (takeAll(&q, &scans)) |s| try testing.expect(s != scan_esc);
+    try testing.expectEqual(@as(usize, 0), takeAll(&q, &scans).len);
     q.add("Q\x1bOQ\x1bOQ\x1b", false, 105, 10);
-    for (takeAll(&q, &scans)) |s| try testing.expect(s != scan_esc);
+    try testing.expectEqual(@as(usize, 0), takeAll(&q, &scans).len);
     q.add("", false, 120, 10);
     try testing.expectEqual(@as(usize, 0), q.len);
     q.add("\x1b", false, 130, 10);

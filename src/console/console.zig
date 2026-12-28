@@ -44,10 +44,7 @@ const default_divisor: u16 = soc.uartDivisor(115200) orelse
 pub fn init() void {
     // River sends nothing while the divisor is 0. The init also turns on the
     // FIFOs. QEMU virt ignores the divisor.
-    uart = soc.uartMmio();
-    var mmio = uart;
-    mmio.read_fn = readRegister;
-    dev = conduit.driver.ns16550a.bind(mmio, .{
+    dev = conduit.driver.ns16550a.bind(uartMmio(), .{
         .divisor = default_divisor,
     });
     ws_out = dev.serial().writer(&out_buf);
@@ -61,22 +58,21 @@ const lsr_dr = 0x01;
 const lsr_oe = 0x02;
 const lsr_temt = 0x40;
 
-// zippy:ignore unsafe_undefined
-var uart: conduit.Mmio = undefined;
-
 // A read of LSR clears its overrun bit, and the writer reads LSR for each
 // byte, so each LSR read keeps the bit here.
 var rx_lost = false;
 
-fn readRegister(ctx: ?*anyopaque, index: usize, width: conduit.Mmio.Width) u64 {
-    const value = uart.read_fn(ctx, index, width);
-    if (index == lsr and value & lsr_oe != 0) rx_lost = true;
-    return value;
+// The UART access for the driver. Each bind uses it, so the overrun bit is
+// kept after a rate change too.
+fn uartMmio() conduit.Mmio {
+    var mmio = soc.uartMmio();
+    mmio.read_fn = readRegister;
+    return mmio;
 }
 
-fn lineStatus() u8 {
-    const value = soc.uartRegister(lsr);
-    if (value & lsr_oe != 0) rx_lost = true;
+fn readRegister(_: ?*anyopaque, index: usize, _: conduit.Mmio.Width) u64 {
+    const value = soc.uartRegister(index);
+    if (index == lsr and value & lsr_oe != 0) rx_lost = true;
     return value;
 }
 
@@ -99,7 +95,7 @@ pub fn readByte() ?u8 {
 /// It reads the registers with no driver call, for a host that sends fast.
 pub fn readInto(buf: []u8) usize {
     var count: usize = 0;
-    while (count < buf.len and lineStatus() & lsr_dr != 0) : (count += 1) {
+    while (count < buf.len and readRegister(null, lsr, .byte) & lsr_dr != 0) : (count += 1) {
         buf[count] = soc.uartRegister(rbr);
     }
     return count;
@@ -124,7 +120,7 @@ pub fn divisorFor(baud: u32) ?u16 {
 /// sent early stays. Returns false and keeps the rate for a bad baud.
 pub fn setBaud(baud: u32) bool {
     const div = divisorFor(baud) orelse return false;
-    dev = conduit.driver.ns16550a.bind(soc.uartMmio(), .{
+    dev = conduit.driver.ns16550a.bind(uartMmio(), .{
         .divisor = div,
         .minimal_init = true,
     });
