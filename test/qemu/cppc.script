@@ -1,0 +1,21 @@
+# The SBI CPPC extension on a test firmware with the KC705 test board file
+# (50 MHz clock) and the QEMU virt timebase (10 MHz).
+timeout 60
+expect [boot] Image: starting the kernel in S-mode
+expect cppc: probe 1
+expect cppc: reg 0 err 0 val 50000
+expect cppc: reg 1 err 0 val 50000
+expect cppc: reg 2 err 0 val 50000
+expect cppc: reg 3 err 0 val 50000
+expect cppc: reg 5 err 0 val 50000
+expect cppc: reg 12 err 0 val 10000
+expect cppc: reg 13 err 0 val 50
+expect cppc: reg 14 err 0 val 50
+expect cppc: width 64 32 0
+expect cppc: counters move 1 1
+expect cppc: write desired err 0
+expect cppc: write highest err -4
+expect cppc: read 4 err -2
+expect cppc: read 15 err -3
+expect cppc: done
+exited

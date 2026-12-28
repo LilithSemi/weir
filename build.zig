@@ -72,6 +72,8 @@ const TestFlags = struct {
     guard_selftest: bool = false,
     /// Capsules go to a test region of the CFI variable bank.
     capsule_test_region: bool = false,
+    /// The board file of the test firmware, in place of the one of the build.
+    board_info: ?std.Build.LazyPath = null,
 };
 
 /// Builds the firmware of `mod` with `apps` as its apps volume.
@@ -94,10 +96,12 @@ fn testFirmware(
         const key = entry.key_ptr.*;
         const replaced = std.mem.eql(u8, key, "weir_apps") or
             (flags.guard_selftest and std.mem.eql(u8, key, "pci_options")) or
-            (flags.capsule_test_region and std.mem.eql(u8, key, "capsule_options"));
+            (flags.capsule_test_region and std.mem.eql(u8, key, "capsule_options")) or
+            (flags.board_info != null and std.mem.eql(u8, key, "board_info"));
         if (!replaced) test_mod.addImport(key, entry.value_ptr.*);
     }
     test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
+    if (flags.board_info) |p| test_mod.addAnonymousImport("board_info", .{ .root_source_file = p });
     if (flags.guard_selftest) {
         const pci_options = b.addOptions();
         pci_options.addOption(bool, "guard_selftest", true);
@@ -377,7 +381,6 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "boot_manager", boot_manager);
     options.addOption(bool, "has_initrd", initrd_path != null);
     options.addOption(std.SemanticVersion, "version", weir_version);
-    options.addOption(bool, "has_board_info", board_info_path != null);
     options.addOption([]const u8, "bios_date", bios_date);
     options.addOption(bool, "var_selftest", var_selftest);
     options.addOption(bool, "rt_selftest", rt_selftest);
@@ -431,7 +434,7 @@ pub fn build(b: *std.Build) void {
     // cwd_relative so an absolute path (e.g. a Nix store EFI binary) also works.
     if (pe_app_path) |p| mod.addAnonymousImport("weir_pe_app", .{ .root_source_file = p });
     if (initrd_path) |p| mod.addAnonymousImport("weir_initrd", .{ .root_source_file = p });
-    if (board_info_path) |p| mod.addAnonymousImport("board_info", .{ .root_source_file = p });
+    mod.addAnonymousImport("board_info", .{ .root_source_file = board_info_path orelse b.path("src/board_default.zon") });
     mod.addAnonymousImport("boot_splash", .{ .root_source_file = boot_splash });
     if (app_count > 0) mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps_image });
 
@@ -824,6 +827,8 @@ pub fn build(b: *std.Build) void {
     const gpu_bin = testFirmware(b, mod, main_ld, "weir-gpu-test", gpu_apps, .{});
     // pci_guard.script: the gpu test apps, and the guard selftest in M-mode and S-mode.
     const pci_bin = testFirmware(b, mod, main_ld, "weir-pci-test", gpu_apps, .{ .guard_selftest = true });
+    // cppc.script: the KC705 test board file, which gives a CPU clock.
+    const cppc_bin = testFirmware(b, mod, main_ld, "weir-cppc-test", gpu_apps, .{ .board_info = b.path("test/boards/kc705.board.zon") });
 
     // disk.script and gpt.script: a FAT disk with no partition table, and a
     // GPT disk with a FAT ESP that holds argtest. mtools and sfdisk make them.
@@ -895,10 +900,11 @@ pub fn build(b: *std.Build) void {
     const image_efi_img = image_efi_disk.addOutputFileArg("image_efi.img");
     image_efi_disk.addFileArg(argtest_efi);
     image_efi_disk.addFileArg(image_bin);
-    // smp.script, fault.script and aia.script: test kernels alone on an ESP.
+    // smp.script, fault.script, aia.script and cppc.script: test kernels alone on an ESP.
     const smp_esp_img = imageOnlyEsp(b, target, "smp_kernel", "test/qemu/smp_kernel.zig");
     const fault_esp_img = imageOnlyEsp(b, target, "fault_kernel", "test/qemu/fault_kernel.zig");
     const aia_esp_img = imageOnlyEsp(b, target, "aia_kernel", "test/qemu/aia_kernel.zig");
+    const cppc_esp_img = imageOnlyEsp(b, target, "cppc_kernel", "test/qemu/cppc_kernel.zig");
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
@@ -907,6 +913,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "smp.script", .image = smp_esp_img },
         .{ .name = "fault.script", .image = fault_esp_img },
         .{ .name = "aia.script", .image = aia_esp_img },
+        .{ .name = "cppc.script", .image = cppc_esp_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
@@ -994,6 +1001,8 @@ pub fn build(b: *std.Build) void {
             }
             const firmware = if (std.mem.eql(u8, name, "fwsetup.script") or std.mem.eql(u8, name, "fwsetup_gpu.script"))
                 setup_bin
+            else if (std.mem.eql(u8, name, "cppc.script"))
+                cppc_bin
             else if (uses_vars)
                 vars_bin
             else if (std.mem.eql(u8, name, "gpu.script") or std.mem.eql(u8, name, "pcigpu.script"))
