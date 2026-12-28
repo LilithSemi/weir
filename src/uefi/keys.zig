@@ -194,3 +194,103 @@ test "the drain tail is open only inside an escape sequence" {
     t.add("4~zz");
     try testing.expect(!t.open());
 }
+
+/// The console bytes that wait to become keys. An arrow key comes as some
+/// bytes (ESC [ A), so the queue keeps them until they make a full key.
+pub const Queue = struct {
+    buf: [capacity]u8 = undefined,
+    len: usize = 0,
+    /// Set after the UART lost bytes, until the line is quiet.
+    dropping: bool = false,
+    last: u64 = 0,
+
+    pub const capacity = 8;
+
+    pub fn free(q: *const Queue) usize {
+        return q.buf.len - q.len;
+    }
+
+    /// Adds the bytes of one UART read at time `now`. `lost` tells that the
+    /// UART dropped bytes since the last read. The bytes around the gap make
+    /// no true key, so the queue drops all bytes until `quiet` ticks without one.
+    pub fn add(q: *Queue, bytes: []const u8, lost: bool, now: u64, quiet: u64) void {
+        std.debug.assert(bytes.len <= q.free());
+        if (lost) {
+            q.len = 0;
+            q.dropping = true;
+            q.last = now;
+            return;
+        }
+        if (q.dropping) {
+            if (bytes.len != 0) {
+                q.last = now;
+            } else if (now -% q.last >= quiet) {
+                q.dropping = false;
+            }
+            return;
+        }
+        @memcpy(q.buf[q.len..][0..bytes.len], bytes);
+        q.len += bytes.len;
+    }
+
+    /// Removes the key at the front. A `used` of 0 means that the key has not
+    /// ended. When `timed_out`, a sequence that has not ended is a lone ESC.
+    pub fn take(q: *Queue, timed_out: bool) Decode {
+        var d = decode(q.buf[0..q.len]);
+        if (d.used == 0 and q.len != 0 and timed_out) d = .{ .scan = scan_esc, .char = 0, .used = 1 };
+        std.mem.copyForwards(u8, q.buf[0 .. q.len - d.used], q.buf[d.used..q.len]);
+        q.len -= d.used;
+        return d;
+    }
+};
+
+fn takeAll(q: *Queue, scans: []u16) []u16 {
+    var n: usize = 0;
+    while (q.len != 0) {
+        const d = q.take(true);
+        scans[n] = d.scan;
+        n += 1;
+    }
+    return scans[0..n];
+}
+
+test "a lone ESC is the escape key after the window" {
+    var q: Queue = .{};
+    q.add("\x1b", false, 0, 10);
+    try testing.expectEqual(@as(usize, 0), q.take(false).used);
+    var scans: [4]u16 = undefined;
+    try testing.expectEqualSlices(u16, &.{scan_esc}, takeAll(&q, &scans));
+}
+
+test "repeated F2 keys that come in parts are F2 keys" {
+    var q: Queue = .{};
+    var scans: [8]u16 = undefined;
+    var n: usize = 0;
+    for ([_][]const u8{ "\x1bO", "Q\x1b", "OQ\x1bOQ", "\x1b", "OQ" }) |chunk| {
+        q.add(chunk, false, 0, 10);
+        while (true) {
+            const d = q.take(false);
+            if (d.used == 0) break;
+            scans[n] = d.scan;
+            n += 1;
+        }
+    }
+    try testing.expectEqualSlices(u16, &.{ scan_f2, scan_f2, scan_f2, scan_f2 }, scans[0..n]);
+    try testing.expectEqual(@as(usize, 0), q.len);
+}
+
+test "a held F2 that overran the UART gives no escape key" {
+    // The UART FIFO holds 16 bytes and drops the bytes after them. A held F2
+    // fills it with five F2 keys and the ESC of a sixth. That ESC came out as
+    // the escape key and closed the setup app.
+    var q: Queue = .{};
+    var scans: [8]u16 = undefined;
+    q.add("\x1bOQ\x1bOQ\x1bO", true, 100, 10);
+    for (takeAll(&q, &scans)) |s| try testing.expect(s != scan_esc);
+    q.add("Q\x1bOQ\x1bOQ\x1b", false, 105, 10);
+    for (takeAll(&q, &scans)) |s| try testing.expect(s != scan_esc);
+    q.add("", false, 120, 10);
+    try testing.expectEqual(@as(usize, 0), q.len);
+    q.add("\x1b", false, 130, 10);
+    try testing.expectEqualSlices(u16, &.{scan_esc}, takeAll(&q, &scans));
+}

@@ -561,22 +561,18 @@ const InputKey = extern struct { scan_code: u16, unicode_char: u16 };
 fn inReadKey(self: *uefi.protocol.SimpleTextInput, key: *anyopaque) callconv(.c) usize {
     _ = self;
     fillKeys();
-    if (key_len == 0) return @backingInt(Status.not_ready);
+    if (key_queue.len == 0) return @backingInt(Status.not_ready);
 
     // Give a partial escape sequence the same window as the keys at boot. Past
     // the window a lone ESC is the Escape key.
     const deadline = clint.time() + timerTicks(keys.sequence_window_us * 10);
-    var dec = keys.decode(key_buf[0..key_len]);
+    var dec = key_queue.take(false);
     while (dec.used == 0) {
-        if (clint.time() >= deadline) {
-            dec = .{ .scan = keys.scan_esc, .char = 0, .used = 1 };
-            break;
-        }
         fillKeys();
-        dec = keys.decode(key_buf[0..key_len]);
+        if (key_queue.len == 0) return @backingInt(Status.not_ready);
+        dec = key_queue.take(clint.time() >= deadline);
     }
 
-    dropKeys(dec.used);
     const k: *InputKey = @ptrCast(@alignCast(key));
     k.* = .{ .scan_code = dec.scan, .unicode_char = dec.char };
     // A consumed-but-unmapped sequence (scan and char both zero) is not a key.
@@ -1264,11 +1260,8 @@ var events: [MAX_EVENTS]Event = undefined;
 // The one key event ConIn exposes as WaitForKey. prepare() allocates it.
 var wait_key_event: *Event = undefined; // zippy:ignore unsafe_undefined
 
-// Raw console bytes read from the UART but not yet decoded into keystrokes. An
-// arrow key arrives as a multi-byte escape sequence (ESC [ A), so a small FIFO
-// holds the bytes until ReadKeyStroke can form a whole key.
-var key_buf: [8]u8 = undefined;
-var key_len: usize = 0;
+// Raw console bytes read from the UART but not yet decoded into keystrokes.
+var key_queue: keys.Queue = .{};
 
 // Console input is off by default during the UEFI phase. A floating or noisy
 // UART RX line otherwise delivers phantom bytes that a boot manager
@@ -1282,28 +1275,20 @@ pub fn setKeyInput(on: bool) void {
     key_input = on;
 }
 
-/// Pull every waiting UART byte into the FIFO, up to its capacity, while key
+/// Pull every waiting UART byte into the queue, up to its capacity, while key
 /// input is on. Non-blocking.
 fn fillKeys() void {
     if (!key_input) return;
-    key_len += console.readInto(key_buf[key_len..]);
+    var chunk: [keys.Queue.capacity]u8 = undefined;
+    const len = console.readInto(chunk[0..key_queue.free()]);
+    const quiet = timerTicks(keys.sequence_window_us * 10);
+    key_queue.add(chunk[0..len], console.takeLost(), clint.time(), quiet);
 }
 
-/// Drop the first `n` bytes of the FIFO once a key consumes them.
-fn dropKeys(n: usize) void {
-    var i: usize = n;
-    var j: usize = 0;
-    while (i < key_len) : (i += 1) {
-        key_buf[j] = key_buf[i];
-        j += 1;
-    }
-    key_len = j;
-}
-
-/// True when console input is waiting. Drains the UART into the FIFO first.
+/// True when console input is waiting. Drains the UART into the queue first.
 fn keyReady() bool {
     fillKeys();
-    return key_len > 0;
+    return key_queue.len > 0;
 }
 
 // UEFI timer units are 100 ns. Convert to CLINT ticks via the SoC timebase, so
@@ -1541,7 +1526,7 @@ pub fn reset() void {
     volume_reader = null;
     load_options = default_options;
     key_input = false;
-    key_len = 0;
+    key_queue = .{};
     in_timer_notify = false;
 }
 
