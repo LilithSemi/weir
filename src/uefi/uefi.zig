@@ -1612,9 +1612,15 @@ fn spdModule(id: *spd_info.Identity, maker: *[jedec.name_max]u8) ?smbios.Module 
     const base = soc.spd_info_base orelse return null;
     const unknown: smbios.Module = .{ .maker = "Unknown", .serial = @splat(0), .part = "Unknown", .ranks = 0 };
     const info: spd_info.Info(ddr3_window.Mmio) = .{ .bus = .{}, .base = base, .polls = 1 << 10 };
-    _ = info.waitDone() orelse return unknown;
+    _ = info.waitDone() orelse {
+        console.out.writeAll("[smbios] spd module unknown, the read did not end\n") catch {};
+        return unknown;
+    };
     id.* = info.identity();
-    if (!id.valid()) return unknown;
+    if (!id.valid()) {
+        console.out.print("[smbios] spd module unknown, status {d}\n", .{@backingInt(id.status.spd)}) catch {};
+        return unknown;
+    }
     return .{
         .maker = jedec.format(id.mfg[0], id.mfg[1], maker),
         .serial = id.serial,

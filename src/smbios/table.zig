@@ -383,7 +383,7 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
             .form_factor = m.form_factor,
             .device_locator = s.add(std.fmt.comptimePrint("DIMM {d}", .{i})),
             .bank_locator = s.add("BANK 0"),
-            .memory_type = m.type,
+            .memory_type = if (fw.spd_module and m.type == .unknown) .ddr3 else m.type,
             .manufacturer = maker: {
                 slots.maker = @sizeOf(structs.MemoryDevice) + s.bytes.len;
                 break :maker s.add(if (fw.spd_module) &module_maker_slot else info.vendor);
@@ -1140,4 +1140,16 @@ test "the type 7 associativity comes from the ways of the cache" {
     try std.testing.expectEqual(@as(u8, 0x09), associativity(.{ .size = 12288, .line = 32, .sets = 32 }));
     try std.testing.expectEqual(@as(u8, 0x01), associativity(.{ .size = 3072, .line = 32, .sets = 32 }));
     try std.testing.expectEqual(@as(u8, 0x02), associativity(.{ .size = 1024, .line = 64, .sets = 32 }));
+}
+
+test "an spd reader makes an unknown memory type DDR3 and keeps a given type" {
+    const unknown = comptime assemble(.{}, spd_fw);
+    const given = comptime assemble(.{ .memory = &.{
+        .{ .type = .sram, .form_factor = .chip, .width_bits = 8, .size_bytes = 1 << 20 },
+    } }, spd_fw);
+    const none = comptime assemble(.{}, test_fw);
+    const memory_type = 0x12;
+    try std.testing.expectEqual(@as(u8, 0x18), find(unknown.bytes, 17, 0).?.formatted[memory_type]);
+    try std.testing.expectEqual(@as(u8, 0x06), find(given.bytes, 17, 0).?.formatted[memory_type]);
+    try std.testing.expectEqual(@as(u8, 0x02), find(none.bytes, 17, 0).?.formatted[memory_type]);
 }

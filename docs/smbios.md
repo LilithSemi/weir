@@ -20,9 +20,15 @@ Weir builds the structures the DMI core needs:
 - Chassis.
 - Processor.
 - Cache information (type 7), one for each L1 cache that the cpu nodes of the
-  device tree give with `i-cache-size` or `d-cache-size` and the line size. The
+  device tree give with `i-cache-size` or `d-cache-size`, the line size and the
+  `i-cache-sets` or `d-cache-sets` property. A cache with no sets property is
+  not shown, in the PPTT or in a type 7. The PPTT carries the same caches. The
   processor names the data cache. A cache under 1 KiB gets no type 7.
 - Memory.
+- Onboard devices extended information (type 41), for the Ethernet, WiFi and
+  SD devices that the device tree gives.
+- Processor additional information (type 44), with the RISC-V hart ID, one for
+  each hart.
 - OEM strings (type 11), when the board file names an FPGA part or the device
   tree has a `harbor,spi-flash-port` node with partitions.
 

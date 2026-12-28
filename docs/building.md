@@ -46,7 +46,7 @@ zig build -Ddtb=board.dtb
 | `-Dboot-splash=PATH` | BMP image drawn at the center of each display at boot. Default `assets/boot-splash.bmp`. See [device-tree.md](device-tree.md#displays). |
 | `-Dinitrd=PATH` | An initramfs to serve the kernel through LoadFile2. |
 | `-Dboard-info=PATH` | Board identity (zon) for the SMBIOS tables. See [smbios.md](smbios.md). |
-| `-Dbios-date=DATE` | SMBIOS BIOS release date, as MM/DD/YYYY. |
+| `-Dbios-date=DATE` | SMBIOS BIOS release date, as MM/DD/YYYY. Default is the date in the version, else the build day in UTC. |
 
 `-Drt-selftest` ends the boot after the test. It writes two variables that stay
 in the store.
