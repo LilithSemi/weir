@@ -87,9 +87,11 @@ give one memory or none, soldered or socketed.
 
 On a good SPD read, the type 17 size is the module size from the SPD, also
 when the board file gives `size_bytes`. When the controller cannot decode the
-SPD, the rank count is 0 and the size stays as the rules above give. The form
-factor always comes from the board file, because spd_info does not give the
-module type (SPD byte 3).
+SPD, the rank count is 0 and the size stays as the rules above give. When the
+SPD gives the module type (SPD byte 3), it sets the form factor: DIMM for
+RDIMM, UDIMM and LRDIMM, SODIMM for the SO-DIMM types and Other for the
+others. A type of 0, as from a controller that does not give it, keeps the
+form factor of the board file.
 
 The serial number and the UUID are different for each unit, so they are not in
 the file. When the device tree has a `harbor,unit-id` node and the block has a

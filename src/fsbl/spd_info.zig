@@ -21,7 +21,9 @@ pub const SpdStatus = enum(u3) {
 pub const Status = packed struct(u32) {
     spd: SpdStatus,
     done: bool,
-    reserved: u28,
+    /// SPD byte 3 bits 3:0, or 0 when no module answers. Not checked by the CRC.
+    module_type: u4,
+    reserved: u24,
 };
 
 const Reg = enum(usize) {
@@ -211,4 +213,13 @@ test "an unsupported read gives 0 ranks and size but keeps the identity" {
     try std.testing.expectEqual(@as(u4, 0), id.ranks);
     try std.testing.expectEqual(@as(u16, 0), id.size_mb);
     try std.testing.expectEqualStrings("MT8JTF12864AZ-1G4F", &id.part);
+}
+
+test "the status gives the module type in bits 7:4" {
+    var fake = micron();
+    fake.status = 0x38;
+    const info: Info(*Fake) = .{ .bus = &fake, .base = 0, .polls = 10 };
+    const id = info.identity();
+    try std.testing.expect(id.valid());
+    try std.testing.expectEqual(@as(u4, 3), id.status.module_type);
 }
