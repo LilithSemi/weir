@@ -115,7 +115,11 @@ pub const Model = struct {
 
     pub fn rowCount(m: *const Model) usize {
         return switch (m.page) {
-            .info => 1,
+            .info => blk: {
+                var lines: [info_lines_max]Line = undefined;
+                var text: [info_text_max]u8 = undefined;
+                break :blk infoLines(m, &lines, &text).len;
+            },
             .boot => m.count + 1,
             .exit => exit_rows.len,
         };
@@ -141,12 +145,16 @@ pub const Model = struct {
                 m.row = 0;
                 return .redraw;
             },
+            // The Info page scrolls, so its row stops at each end.
             .up => {
+                if (m.page == .info and m.row == 0) return .none;
                 m.row = if (m.row == 0) m.rowCount() - 1 else m.row - 1;
                 return .redraw;
             },
             .down => {
-                m.row = (m.row + 1) % m.rowCount();
+                const count = m.rowCount();
+                if (m.page == .info and m.row + 1 >= count) return .none;
+                m.row = (m.row + 1) % count;
                 return .redraw;
             },
             else => {},
@@ -232,6 +240,163 @@ pub const Model = struct {
             if (!store.writeBootNext(store.ctx, num)) return error.BootNext;
             m.boot_next = null;
         }
+    }
+};
+
+/// One line of the Info page. A fact with no value shows only its name, and a
+/// fact with no name continues the value of the fact before it.
+pub const Line = union(enum) {
+    heading: []const u8,
+    fact: Fact,
+
+    pub const Fact = struct { name: []const u8, value: []const u8 };
+};
+
+pub const info_lines_max = 64;
+pub const info_text_max = 4096;
+/// The longest part of the ISA string on one line, so the text view stays
+/// inside 80 columns.
+pub const isa_width = 64;
+
+/// The lines of the Info page. Formatted values go into `text`. A value that
+/// does not fit in `text` is left out.
+pub fn infoLines(m: *const Model, buf: *[info_lines_max]Line, text: *[info_text_max]u8) []const Line {
+    var l: Lines = .{ .items = buf, .text = .fixed(text) };
+    const i = &m.info;
+    l.heading("Firmware");
+    l.fact("Version", if (i.version.len == 0) "Weir" else l.print("Weir {s}", .{i.version}));
+    l.fact("Date", i.date);
+    l.fact("Vendor", i.vendor);
+    l.heading("System");
+    l.fact("Maker", i.manufacturer);
+    l.fact("Product", i.product);
+    l.heading("CPU");
+    l.fact("Name", i.cpu);
+    if (i.harts != 0) l.fact("Harts", l.print("{d}", .{i.harts}));
+    l.isa(m.facts.isa);
+    l.fact("MMU", m.facts.mmu);
+    const hz = m.facts.timebase_hz;
+    if (hz != 0) l.fact("Timebase", if (hz % 1_000_000 == 0) l.print("{d} MHz", .{hz / 1_000_000}) else l.print("{d} Hz", .{hz}));
+    l.fact("L1 cache", l.cacheText(i.l1i_kib, i.l1d_kib));
+    l.heading("Memory");
+    if (i.dimm_count != 0) l.fact("Total", l.print("{d} MiB", .{i.ram_mib}));
+    for (i.dimms[0..i.dimm_count], 0..) |*d, n| {
+        l.fact(if (d.locator.len != 0) d.locator else l.print("DIMM {d}", .{n}), l.dimmText(d));
+    }
+    l.heading("Storage");
+    for (m.disks[0..m.disk_count], 0..) |d, n| {
+        var size: [24]u8 = undefined;
+        l.fact(l.print("Disk {d}", .{n}), l.print("{s}{s}{s}", .{
+            disks.sizeText(d, &size),
+            if (d.removable) ", removable" else "",
+            if (d.esp) " (ESP)" else "",
+        }));
+    }
+    l.heading("Network");
+    // The tree gives the MACs. SMBIOS also names a port that has no MAC in the tree.
+    var ports: usize = m.facts.mac_count;
+    var wifi = m.facts.wifi;
+    var listed: usize = 0;
+    for (i.onboard[0..i.onboard_count]) |o| switch (o.kind) {
+        0x05 => listed += 1,
+        0x0b => wifi = true,
+        else => {},
+    };
+    ports = @max(ports, listed);
+    for (0..ports) |n| {
+        const value = if (n < m.facts.mac_count) l.print("{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}", .{
+            m.facts.macs[n][0], m.facts.macs[n][1], m.facts.macs[n][2],
+            m.facts.macs[n][3], m.facts.macs[n][4], m.facts.macs[n][5],
+        }) else "present";
+        l.fact(l.print("Ethernet {d}", .{n}), value);
+    }
+    if (wifi) l.fact("WiFi", "present");
+    l.close();
+    return buf[0..l.n];
+}
+
+const Lines = struct {
+    items: []Line,
+    n: usize = 0,
+    /// The index of the first line after the open heading.
+    open: usize = 0,
+    text: std.Io.Writer,
+
+    fn push(l: *Lines, line: Line) void {
+        if (l.n == l.items.len) return;
+        l.items[l.n] = line;
+        l.n += 1;
+    }
+
+    fn heading(l: *Lines, name: []const u8) void {
+        l.close();
+        l.push(.{ .heading = name });
+        l.open = l.n;
+    }
+
+    /// Gives the open section a "None found" line when it has no fact.
+    fn close(l: *Lines) void {
+        if (l.n != 0 and l.n == l.open) l.push(.{ .fact = .{ .name = "None found", .value = "" } });
+    }
+
+    fn fact(l: *Lines, name: []const u8, value: []const u8) void {
+        if (value.len == 0) return;
+        l.push(.{ .fact = .{ .name = name, .value = value } });
+    }
+
+    fn isa(l: *Lines, value: []const u8) void {
+        var rest = value;
+        var name: []const u8 = "ISA";
+        while (rest.len != 0) {
+            var n: usize = @min(rest.len, isa_width);
+            if (n < rest.len) {
+                if (std.mem.lastIndexOfScalar(u8, rest[0..n], '_')) |u| {
+                    if (u != 0) n = u + 1;
+                }
+            }
+            l.push(.{ .fact = .{ .name = name, .value = rest[0..n] } });
+            name = "";
+            rest = rest[n..];
+        }
+    }
+
+    fn print(l: *Lines, comptime fmt: []const u8, args: anytype) []const u8 {
+        const start = l.text.end;
+        l.text.print(fmt, args) catch {
+            l.text.end = start;
+            return "";
+        };
+        return l.text.buffer[start..l.text.end];
+    }
+
+    fn cacheText(l: *Lines, inst_kib: u32, data_kib: u32) []const u8 {
+        if (inst_kib != 0 and data_kib != 0) return l.print("{d} KiB instruction, {d} KiB data", .{ inst_kib, data_kib });
+        if (inst_kib != 0) return l.print("{d} KiB instruction", .{inst_kib});
+        if (data_kib != 0) return l.print("{d} KiB data", .{data_kib});
+        return "";
+    }
+
+    /// The size, then the maker, part, serial and ranks. A DIMM with no known
+    /// maker shows its size only.
+    fn dimmText(l: *Lines, d: *const smbios.Dimm) []const u8 {
+        if (!known(d.maker)) return l.print("{d} MiB", .{d.size_mib});
+        const start = l.text.end;
+        writeDimm(&l.text, d) catch {
+            l.text.end = start;
+            return "";
+        };
+        return l.text.buffer[start..l.text.end];
+    }
+
+    fn writeDimm(w: *std.Io.Writer, d: *const smbios.Dimm) std.Io.Writer.Error!void {
+        try w.print("{d} MiB, {s}", .{ d.size_mib, d.maker });
+        if (known(d.part)) try w.print(" {s}", .{d.part});
+        if (d.serial.len != 0) try w.print(", serial {s}", .{d.serial});
+        if (d.ranks != 0) try w.print(", {d} rank{s}", .{ d.ranks, if (d.ranks == 1) "" else "s" });
+    }
+
+    fn known(s: []const u8) bool {
+        return s.len != 0 and !std.mem.eql(u8, s, "Unknown");
     }
 };
 
@@ -494,4 +659,153 @@ test "a failed active write stops the save and later changes stay dirty" {
     try testing.expect(m.dirty());
     try testing.expectEqual(@as(?u16, 3), f.timeout);
     try testing.expectEqual(@as(u16, 9), m.timeout);
+}
+
+pub fn sampleModel() Model {
+    var m: Model = .{};
+    m.info = .{
+        .vendor = "Lilith Semiconductor",
+        .version = "0.1.0",
+        .date = "12/28/2026",
+        .manufacturer = "Lilith Semiconductor",
+        .product = "KC705",
+        .cpu = "River rc1",
+        .harts = 2,
+        .ram_mib = 2048,
+        .l1i_kib = 32,
+        .l1d_kib = 32,
+    };
+    m.info.dimms[0] = .{ .locator = "DIMM 0", .size_mib = 1024, .maker = "Micron", .part = "MT8JTF12864AZ", .serial = "12345678", .ranks = 1 };
+    m.info.dimms[1] = .{ .locator = "DIMM 1", .size_mib = 1024, .maker = "Unknown", .part = "Unknown", .serial = "", .ranks = 0 };
+    m.info.dimm_count = 2;
+    m.facts = .{ .isa = "rv64imac_zicsr_zifencei", .mmu = "sv39", .timebase_hz = 100_000_000, .mac_count = 1, .wifi = true };
+    m.facts.macs[0] = .{ 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+    m.disks[0] = .{ .blocks = 62333952, .block_size = 512, .removable = true, .esp = true };
+    m.disk_count = 1;
+    return m;
+}
+
+const InfoBuf = struct {
+    lines: [info_lines_max]Line = undefined,
+    text: [info_text_max]u8 = undefined,
+
+    fn of(ib: *InfoBuf, m: *const Model) []const Line {
+        return infoLines(m, &ib.lines, &ib.text);
+    }
+};
+
+fn valueOf(lines: []const Line, name: []const u8) ?[]const u8 {
+    for (lines) |line| switch (line) {
+        .fact => |f| if (std.mem.eql(u8, f.name, name)) return f.value,
+        .heading => {},
+    };
+    return null;
+}
+
+test "the info lines give each section in order with its facts" {
+    const m = sampleModel();
+    var ib: InfoBuf = .{};
+    const lines = ib.of(&m);
+    var headings: [8][]const u8 = undefined;
+    var n: usize = 0;
+    for (lines) |line| switch (line) {
+        .heading => |h| {
+            headings[n] = h;
+            n += 1;
+        },
+        .fact => {},
+    };
+    const want = [_][]const u8{ "Firmware", "System", "CPU", "Memory", "Storage", "Network" };
+    try testing.expectEqual(want.len, n);
+    for (want, headings[0..n]) |w, h| try testing.expectEqualStrings(w, h);
+    try testing.expectEqualStrings("Weir 0.1.0", valueOf(lines, "Version").?);
+    try testing.expectEqualStrings("12/28/2026", valueOf(lines, "Date").?);
+    try testing.expectEqualStrings("Lilith Semiconductor", valueOf(lines, "Vendor").?);
+    try testing.expectEqualStrings("2", valueOf(lines, "Harts").?);
+    try testing.expectEqualStrings("rv64imac_zicsr_zifencei", valueOf(lines, "ISA").?);
+    try testing.expectEqualStrings("100 MHz", valueOf(lines, "Timebase").?);
+    try testing.expectEqualStrings("32 KiB instruction, 32 KiB data", valueOf(lines, "L1 cache").?);
+    try testing.expectEqualStrings("2048 MiB", valueOf(lines, "Total").?);
+    try testing.expectEqualStrings("1024 MiB, Micron MT8JTF12864AZ, serial 12345678, 1 rank", valueOf(lines, "DIMM 0").?);
+    try testing.expectEqualStrings("1024 MiB", valueOf(lines, "DIMM 1").?);
+    try testing.expectEqualStrings("31.9 GB, removable (ESP)", valueOf(lines, "Disk 0").?);
+    try testing.expectEqualStrings("aa:bb:cc:dd:ee:ff", valueOf(lines, "Ethernet 0").?);
+    try testing.expectEqualStrings("present", valueOf(lines, "WiFi").?);
+    try testing.expect(valueOf(lines, "None found") == null);
+}
+
+test "an empty model gives None found under each section but Firmware" {
+    const m: Model = .{};
+    var ib: InfoBuf = .{};
+    const lines = ib.of(&m);
+    var nones: usize = 0;
+    for (lines, 0..) |line, i| switch (line) {
+        .heading => |h| if (!std.mem.eql(u8, h, "Firmware")) {
+            try testing.expect(i + 1 < lines.len);
+            try testing.expectEqualStrings("None found", lines[i + 1].fact.name);
+            nones += 1;
+        },
+        .fact => {},
+    };
+    try testing.expectEqual(@as(usize, 5), nones);
+    try testing.expectEqualStrings("Weir", valueOf(lines, "Version").?);
+}
+
+test "the L1 line shows only the caches the firmware gives" {
+    var m = sampleModel();
+    var ib: InfoBuf = .{};
+    m.info.l1i_kib = 0;
+    try testing.expectEqualStrings("32 KiB data", valueOf(ib.of(&m), "L1 cache").?);
+    m.info.l1i_kib = 16;
+    m.info.l1d_kib = 0;
+    try testing.expectEqualStrings("16 KiB instruction", valueOf(ib.of(&m), "L1 cache").?);
+    m.info.l1i_kib = 0;
+    try testing.expect(valueOf(ib.of(&m), "L1 cache") == null);
+}
+
+test "a long ISA string wraps after an underscore and loses no byte" {
+    var m = sampleModel();
+    var isa: [400]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&isa);
+    w.writeAll("rv64imafdch") catch unreachable;
+    while (w.end + 8 <= isa.len) w.writeAll("_zabcdef") catch unreachable;
+    m.facts.isa = w.buffered();
+    var ib: InfoBuf = .{};
+    const lines = ib.of(&m);
+    var joined: [400]u8 = undefined;
+    var len: usize = 0;
+    var parts: usize = 0;
+    var seen = false;
+    for (lines) |line| switch (line) {
+        .fact => |f| {
+            if (std.mem.eql(u8, f.name, "ISA")) seen = true else if (!seen or f.name.len != 0) continue;
+            try testing.expect(f.value.len <= isa_width);
+            if (parts > 0) try testing.expect(joined[len - 1] == '_');
+            @memcpy(joined[len..][0..f.value.len], f.value);
+            len += f.value.len;
+            parts += 1;
+        },
+        .heading => if (seen) break,
+    };
+    try testing.expect(parts > 1);
+    try testing.expectEqualStrings(m.facts.isa, joined[0..len]);
+}
+
+test "on the info page down stops at the last line and up stops at the first" {
+    var m = sampleModel();
+    try testing.expectEqual(Page.info, m.page);
+    try testing.expectEqual(Action.none, m.press(.up));
+    try testing.expectEqual(@as(usize, 0), m.row);
+    try testing.expectEqual(Action.redraw, m.press(.down));
+    try testing.expectEqual(@as(usize, 1), m.row);
+    const last = m.rowCount() - 1;
+    try testing.expect(last > 20);
+    for (0..last + 5) |_| _ = m.press(.down);
+    try testing.expectEqual(last, m.row);
+    try testing.expectEqual(Action.none, m.press(.down));
+    try testing.expectEqual(Action.redraw, m.press(.tab));
+    try testing.expectEqual(Page.boot, m.page);
+    try testing.expectEqual(@as(usize, 0), m.row);
+    m.page = .info;
+    try testing.expectEqual(Action.leave, m.press(.escape));
 }

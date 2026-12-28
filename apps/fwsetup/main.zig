@@ -68,7 +68,9 @@ fn onKey(ctx: ?*anyopaque, event: phantom.input.KeyEvent) phantom.uefi.KeyVerdic
     const c: *KeyCtx = @ptrCast(@alignCast(ctx.?));
     if (event.action != .press) return .handled;
     const key = keyFromEvent(event) orelse return .handled;
-    return if (apply(c.out, c.rs, key)) .quit else .handled;
+    if (apply(c.out, c.rs, key)) return .quit;
+    ui.follow(&state);
+    return .handled;
 }
 
 fn keyFromEvent(event: phantom.input.KeyEvent) ?model.Key {

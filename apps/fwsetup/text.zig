@@ -19,21 +19,21 @@ fn write(out: *std.Io.Writer, m: *const Model) std.Io.Writer.Error!void {
     try out.writeAll("\n\n");
     switch (m.page) {
         .info => {
-            const info = m.info;
-            try out.writeAll("  Firmware: ");
-            try writeSafe(out, info.vendor);
-            try out.writeByte(' ');
-            try writeSafe(out, info.version);
-            try out.writeByte(' ');
-            try writeSafe(out, info.date);
-            try out.writeAll("\n  System: ");
-            try writeSafe(out, info.manufacturer);
-            try out.writeByte(' ');
-            try writeSafe(out, info.product);
-            try out.writeAll("\n  CPU: ");
-            try writeSafe(out, info.cpu);
-            try out.print(", {d} harts\n", .{info.harts});
-            try out.print("  Memory: {d} MiB\n", .{info.ram_mib});
+            var lines: [model.info_lines_max]model.Line = undefined;
+            var text: [model.info_text_max]u8 = undefined;
+            for (model.infoLines(m, &lines, &text)) |line| switch (line) {
+                .heading => |name| try out.print("  {s}\n", .{name}),
+                .fact => |f| {
+                    // A continued value lines up under the value of "ISA: ".
+                    if (f.name.len == 0) try out.writeAll("         ") else {
+                        try out.writeAll("    ");
+                        try writeSafe(out, f.name);
+                        if (f.value.len != 0) try out.writeAll(": ");
+                    }
+                    try writeSafe(out, f.value);
+                    try out.writeByte('\n');
+                },
+            };
         },
         .boot => {
             for (m.entries[0..m.count], 0..) |*e, i| {
@@ -55,7 +55,7 @@ pub const confirm_hint = "Unsaved changes. Enter leaves without saving, ESC stay
 
 pub fn hint(page: model.Page) []const u8 {
     return switch (page) {
-        .info => "Tab: next page, ESC: leave",
+        .info => "Up/Down: scroll, Tab: next page, ESC: leave",
         .boot => "Up/Down: select, Enter: on/off, +/-: move, N: boot next, 0-9: timeout, Tab: next page",
         .exit => "Up/Down: select, Enter: do it, Tab: next page",
     };
@@ -102,15 +102,55 @@ test "the boot page marks the row, active and boot next" {
     try testing.expect(std.mem.indexOf(u8, text, "  Timeout: 3 s\n") != null);
 }
 
-test "the info page shows the smbios facts" {
-    var m: Model = .{};
-    m.info = .{ .vendor = "Lilith", .version = "1.2", .date = "12/26/2026", .manufacturer = "LilithSemi", .product = "KC705", .cpu = "River", .harts = 2, .ram_mib = 2048 };
-    var buf: [1024]u8 = undefined;
+test "the info page shows each section and fact in order" {
+    const m = model.sampleModel();
+    var buf: [4096]u8 = undefined;
     const text = render(&m, &buf);
     try testing.expect(std.mem.indexOf(u8, text, "Weir Setup\n") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "  Firmware: Lilith 1.2 12/26/2026\n") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "  CPU: River, 2 harts\n") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "  Memory: 2048 MiB\n") != null);
+    const want = [_][]const u8{
+        "  Firmware\n",
+        "    Version: Weir 0.1.0\n",
+        "    Vendor: Lilith Semiconductor\n",
+        "  System\n",
+        "  CPU\n",
+        "    L1 cache: 32 KiB instruction, 32 KiB data\n",
+        "  Memory\n",
+        "    DIMM 0: 1024 MiB, Micron MT8JTF12864AZ, serial 12345678, 1 rank\n",
+        "    DIMM 1: 1024 MiB\n",
+        "  Storage\n",
+        "    Disk 0: 31.9 GB, removable (ESP)\n",
+        "  Network\n",
+        "    Ethernet 0: aa:bb:cc:dd:ee:ff\n",
+        "    WiFi: present\n",
+        "Up/Down: scroll, Tab: next page, ESC: leave\n",
+    };
+    var at: usize = 0;
+    for (want) |w| {
+        const found = std.mem.indexOfPos(u8, text, at, w) orelse return error.TestExpectedLine;
+        at = found + w.len;
+    }
+    try testing.expect(std.mem.indexOf(u8, text, "> ") == null);
+}
+
+test "the info page shows None found for an empty section" {
+    const m: Model = .{};
+    var buf: [4096]u8 = undefined;
+    const text = render(&m, &buf);
+    try testing.expect(std.mem.indexOf(u8, text, "  Memory\n    None found\n") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "  Storage\n    None found\n") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "  Network\n    None found\n") != null);
+}
+
+test "a long ISA string keeps each info line inside 80 columns" {
+    var m = model.sampleModel();
+    var isa: [400]u8 = undefined;
+    for (&isa, 0..) |*c, i| c.* = if (i % 9 == 8) '_' else 'z';
+    m.facts.isa = &isa;
+    var buf: [8192]u8 = undefined;
+    const text = render(&m, &buf);
+    try testing.expect(std.mem.indexOf(u8, text, "    ISA: zzzzzzzz_") != null);
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| try testing.expect(line.len <= 80);
 }
 
 test "the confirm line replaces the hint" {
@@ -162,5 +202,5 @@ test "control bytes in an smbios string show as question marks" {
     m.info = .{ .vendor = "Li\rlith" };
     var buf: [1024]u8 = undefined;
     const text = render(&m, &buf);
-    try testing.expect(std.mem.indexOf(u8, text, "  Firmware: Li?lith  \n") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "    Vendor: Li?lith\n") != null);
 }

@@ -87,7 +87,7 @@ fn body(ctx: ?*anyopaque, b: *BuildContext) Widget {
     const m = modelOf(ctx);
     const theme = phantom.Theme.of(b);
     const heading, const content = switch (m.page) {
-        .info => .{ "System", infoCard(b, m) },
+        .info => .{ "System information", infoCard(b, m) },
         .boot => .{ "Boot options", bootCard(b, m) },
         .exit => .{ "Exit", exitCard(b, m) },
     };
@@ -100,19 +100,62 @@ fn body(ctx: ?*anyopaque, b: *BuildContext) Widget {
         .color = theme.colors.bg,
         .child = b.new(phantom.ScrollView{
             .keyboard_navigation = false,
+            .controller = &scroll,
             .child = b.new(phantom.Padding{ .insets = .all(32), .child = column.widget() }).widget(),
         }).widget(),
     }).widget();
 }
 
+/// The body scrolls through this. The model holds the row, so the key hook
+/// moves the offset with `follow`.
+pub var scroll: phantom.ScrollController = .{};
+
+/// Scrolls the body so that the selected row stays in view. The rows are
+/// near the same height, so the offset is the same share of its maximum as
+/// the row is of the last row.
+pub fn follow(m: *const Model) void {
+    const max = scroll.maxOffset() orelse return;
+    const count = m.rowCount();
+    const share = if (count < 2) 0 else @as(f32, @floatFromInt(m.row)) / @as(f32, @floatFromInt(count - 1));
+    _ = scroll.jumpTo(.{ .x = 0, .y = max.y * share });
+}
+
+/// A title for each section, and a card with the facts of the section.
 fn infoCard(b: *BuildContext, m: *const Model) Widget {
-    const i = m.info;
-    return card(b, &.{
-        fact(b, "Firmware", format(b, "{s} {s} {s}", .{ clean(b, i.vendor), clean(b, i.version), clean(b, i.date) })),
-        fact(b, "System", format(b, "{s} {s}", .{ clean(b, i.manufacturer), clean(b, i.product) })),
-        fact(b, "CPU", format(b, "{s}, {d} harts", .{ clean(b, i.cpu), i.harts })),
-        fact(b, "Memory", format(b, "{d} MiB", .{i.ram_mib})),
-    });
+    const theme = phantom.Theme.of(b);
+    var buf: [model.info_lines_max]model.Line = undefined;
+    const store = b.arena.create([model.info_text_max]u8) catch {
+        b.sink().report(.oom, "fwsetup: no memory for the info lines");
+        return card(b, &.{});
+    };
+    const lines = model.infoLines(m, &buf, store);
+    const parts = b.arena.alloc(Widget, lines.len) catch {
+        b.sink().report(.oom, "fwsetup: no memory for the info lines");
+        return card(b, &.{});
+    };
+    var facts: [model.info_lines_max]Widget = undefined;
+    var fact_count: usize = 0;
+    var n: usize = 0;
+    for (lines) |line| switch (line) {
+        .heading => |name| {
+            if (fact_count != 0) {
+                parts[n] = card(b, facts[0..fact_count]);
+                n += 1;
+                fact_count = 0;
+            }
+            parts[n] = label(b, name, .{ .font = theme.body_bold_font, .size = theme.typography.heading });
+            n += 1;
+        },
+        .fact => |f| {
+            facts[fact_count] = fact(b, clean(b, f.name), clean(b, f.value));
+            fact_count += 1;
+        },
+    };
+    if (fact_count != 0) {
+        parts[n] = card(b, facts[0..fact_count]);
+        n += 1;
+    }
+    return b.new(phantom.Column(.{ .cross = .stretch, .gap = 8, .children = parts[0..n] })).widget();
 }
 
 fn fact(b: *BuildContext, name: []const u8, value: []const u8) Widget {
@@ -122,7 +165,7 @@ fn fact(b: *BuildContext, name: []const u8, value: []const u8) Widget {
             .width = 140,
             .child = label(b, name, .{ .size = theme.typography.label, .color = theme.color(.on_surface_variant) }),
         }).widget(),
-        b.new(phantom.Expanded(.{ .child = label(b, value, .{ .size = theme.typography.label }) })).widget(),
+        b.new(phantom.Expanded(.{ .child = label(b, value, .{ .size = theme.typography.label, .wrap = true }) })).widget(),
     }) })).widget();
 }
 
