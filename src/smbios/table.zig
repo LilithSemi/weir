@@ -27,7 +27,12 @@ pub const Firmware = struct {
     onboard: []const Onboard = &.{},
     /// Each hart gets a type 44 structure.
     hart_ids: []const u64 = &.{0},
+    l1i: ?Cache = null,
+    l1d: ?Cache = null,
 };
+
+/// The geometry of one cache of each hart, in bytes and sets.
+pub const Cache = struct { size: u32, line: u32, sets: u32 };
 
 /// A device on the board that the firmware controls.
 pub const Onboard = struct {
@@ -79,6 +84,8 @@ const handle = struct {
     const baseboard: u16 = 0x0200;
     const chassis: u16 = 0x0300;
     const processor: u16 = 0x0400;
+    const l1i: u16 = 0x0700;
+    const l1d: u16 = 0x0701;
     const oem_strings: u16 = 0x0b00;
     const memory_array: u16 = 0x1000;
     const memory_device: u16 = 0x1100;
@@ -146,6 +153,48 @@ fn arrayCapacity(bytes: u64) ArrayCapacity {
 
 fn deviceSizeMb(bytes: u64) u16 {
     return @intCast(@min(bytes / (1024 * 1024), structs.MemoryDevice.size_mb_max));
+}
+
+/// The type 7 associativity code for the ways of `c`.
+fn associativity(c: Cache) u8 {
+    const ways = c.size / @max(1, @as(u64, c.sets) * c.line);
+    if (ways == 1) return 0x03;
+    if (ways == c.size / c.line) return 0x06;
+    return switch (ways) {
+        2 => 0x04,
+        4 => 0x05,
+        8 => 0x07,
+        16 => 0x08,
+        12 => 0x09,
+        24 => 0x0a,
+        32 => 0x0b,
+        48 => 0x0c,
+        64 => 0x0d,
+        20 => 0x0e,
+        else => 0x01,
+    };
+}
+
+/// A type 7 size in 1 KiB units, or in 64 KiB units with bit 15 set.
+fn cacheSize(kb: u32) u16 {
+    if (kb <= 0x7fff) return @intCast(kb);
+    return 0x8000 | @as(u16, @intCast(@min(kb / 64, 0x7fff)));
+}
+
+fn cacheInfo(comptime c: Cache, comptime h: u16, comptime kind: structs.CacheInfo.Kind, comptime name: []const u8) struct { structs.CacheInfo, Strings } {
+    var s: Strings = .{};
+    const kb = c.size / 1024;
+    return .{ .{
+        .header = .of(structs.CacheInfo, h),
+        .designation = s.add(name),
+        .configuration = structs.CacheInfo.l1_internal_enabled,
+        .max_size = cacheSize(kb),
+        .installed_size = cacheSize(kb),
+        .kind = kind,
+        .associativity = associativity(c),
+        .max_size2 = kb,
+        .installed_size2 = kb,
+    }, s };
 }
 
 /// The type 1 product. fwupd puts it in the instance ID of the firmware
@@ -223,6 +272,9 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         };
         _ = a.add(chassis, s);
     }
+    // SMBIOS gives cache sizes in 1 KiB units, so a smaller cache gets no type 7.
+    const l1i: ?Cache = if (fw.l1i) |c| if (c.size >= 1024) c else null else null;
+    const l1d: ?Cache = if (fw.l1d) |c| if (c.size >= 1024) c else null else null;
     {
         var s: Strings = .{};
         const cores: u8 = if (info.cpu) |c| @intCast(@min(c.harts, 255)) else 0;
@@ -242,8 +294,17 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
             .core_count = cores,
             .core_enabled = cores,
             .thread_count = cores,
+            .l1_cache = if (l1d != null) handle.l1d else if (l1i != null) handle.l1i else structs.Processor.no_cache,
         };
         _ = a.add(processor, s);
+    }
+    if (l1i) |c| {
+        const cache, const s = cacheInfo(c, handle.l1i, .instruction, "L1 Instruction");
+        _ = a.add(cache, s);
+    }
+    if (l1d) |c| {
+        const cache, const s = cacheInfo(c, handle.l1d, .data, "L1 Data");
+        _ = a.add(cache, s);
     }
     var cpu_blocks: []const usize = &.{};
     for (fw.hart_ids, 0..) |id, i| {
@@ -996,4 +1057,83 @@ test "each onboard device gets a type 41 structure with no PCI address" {
     try std.testing.expectEqual(@as(u8, 2), sd1.formatted[6]); // second of its kind
     try std.testing.expectEqualStrings("SD 1", sd1.string(1));
     try std.testing.expect(find(a.bytes, 41, 3) == null);
+}
+
+const l1_32k: Cache = .{ .size = 32768, .line = 32, .sets = 1024 };
+
+test "each L1 cache gets a type 7 structure and the processor names the data cache" {
+    const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .l1i = l1_32k, .l1d = l1_32k };
+    const a = comptime assemble(.{}, fw);
+
+    const icache = find(a.bytes, 7, 0).?;
+    try std.testing.expectEqualSlices(u8, &.{
+        0x07, 0x1b, 0x00, 0x07, // header
+        0x01, // designation
+        0x80, 0x03, // L1, internal, enabled, mode unknown
+        0x20, 0x00, 0x20, 0x00, // 32 KiB maximum and installed
+        0x02, 0x00, 0x02, 0x00, // SRAM type unknown
+        0x00, // speed unknown
+        0x02, // error correction unknown
+        0x03, // instruction
+        0x03, // direct mapped
+        0x20, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, // size 2 fields
+    }, icache.formatted);
+    try std.testing.expectEqualStrings("L1 Instruction", icache.string(1));
+
+    const dcache = find(a.bytes, 7, 1).?;
+    try std.testing.expectEqual(@as(u16, 0x0701), std.mem.readInt(u16, dcache.formatted[2..4], .little));
+    try std.testing.expectEqual(@as(u8, 0x04), dcache.formatted[0x11]);
+    try std.testing.expectEqualStrings("L1 Data", dcache.string(1));
+    try std.testing.expect(find(a.bytes, 7, 2) == null);
+
+    const cpu = find(a.bytes, 4, 0).?.formatted;
+    try std.testing.expectEqual(@as(u16, 0x0701), std.mem.readInt(u16, cpu[0x1a..0x1c], .little));
+    try std.testing.expectEqual(@as(u16, 0xffff), std.mem.readInt(u16, cpu[0x1c..0x1e], .little));
+    try std.testing.expectEqual(@as(u16, 0xffff), std.mem.readInt(u16, cpu[0x1e..0x20], .little));
+}
+
+test "a cache under 1 KiB gets no type 7 structure" {
+    const fw: Firmware = .{
+        .major = 0,
+        .minor = 1,
+        .patch = 0,
+        .release_date = "01/01/2026",
+        .l1i = .{ .size = 512, .line = 16, .sets = 32 },
+        .l1d = .{ .size = 512, .line = 16, .sets = 32 },
+    };
+    const a = comptime assemble(.{}, fw);
+    try std.testing.expect(find(a.bytes, 7, 0) == null);
+    const cpu = find(a.bytes, 4, 0).?.formatted;
+    try std.testing.expectEqual(@as(u16, 0xffff), std.mem.readInt(u16, cpu[0x1a..0x1c], .little));
+}
+
+test "a processor with only an instruction cache names that cache" {
+    const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .l1i = l1_32k };
+    const a = comptime assemble(.{}, fw);
+    try std.testing.expectEqualStrings("L1 Instruction", find(a.bytes, 7, 0).?.string(1));
+    try std.testing.expect(find(a.bytes, 7, 1) == null);
+    const cpu = find(a.bytes, 4, 0).?.formatted;
+    try std.testing.expectEqual(@as(u16, 0x0700), std.mem.readInt(u16, cpu[0x1a..0x1c], .little));
+}
+
+test "a board with no caches keeps no cache in the processor and has no type 7" {
+    const table = defaultTable();
+    try std.testing.expect(find(&table, 7, 0) == null);
+}
+
+test "the type 7 associativity comes from the ways of the cache" {
+    const Case = struct { sets: u32, code: u8 };
+    const cases = [_]Case{
+        .{ .sets = 512, .code = 0x04 },
+        .{ .sets = 256, .code = 0x05 },
+        .{ .sets = 128, .code = 0x07 },
+        .{ .sets = 64, .code = 0x08 },
+        .{ .sets = 32, .code = 0x0b },
+        .{ .sets = 1, .code = 0x06 },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c.code, associativity(.{ .size = 32768, .line = 32, .sets = c.sets }));
+    }
+    try std.testing.expectEqual(@as(u8, 0x09), associativity(.{ .size = 12288, .line = 32, .sets = 32 }));
+    try std.testing.expectEqual(@as(u8, 0x01), associativity(.{ .size = 3072, .line = 32, .sets = 32 }));
 }

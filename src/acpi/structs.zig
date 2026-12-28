@@ -74,6 +74,47 @@ pub const McfgBody = extern struct {
     reserved2: u32 align(1) = 0,
 };
 
+/// PPTT processor hierarchy node (type 0). The private resource offsets follow it.
+pub const PpttProcessor = extern struct {
+    pub const physical_package: u32 = 1 << 0;
+    pub const id_valid: u32 = 1 << 1;
+    pub const leaf: u32 = 1 << 3;
+
+    type: u8 = 0,
+    length: u8,
+    reserved: u16 align(1) = 0,
+    flags: u32 align(1),
+    /// Offset of the parent node from the start of the table. 0 is no parent.
+    parent: u32 align(1) = 0,
+    acpi_processor_id: u32 align(1) = 0,
+    private_count: u32 align(1) = 0,
+};
+
+/// PPTT cache type structure (type 1) of PPTT revision 3.
+pub const PpttCache = extern struct {
+    pub const size_valid: u32 = 1 << 0;
+    pub const sets_valid: u32 = 1 << 1;
+    pub const ways_valid: u32 = 1 << 2;
+    pub const type_valid: u32 = 1 << 4;
+    pub const line_valid: u32 = 1 << 6;
+    pub const id_valid: u32 = 1 << 7;
+    /// Bits 3:2 of `attributes`.
+    pub const data: u8 = 0 << 2;
+    pub const instruction: u8 = 1 << 2;
+
+    type: u8 = 1,
+    length: u8 = @sizeOf(PpttCache),
+    reserved: u16 align(1) = 0,
+    flags: u32 align(1),
+    next_level: u32 align(1) = 0,
+    size: u32 align(1),
+    sets: u32 align(1),
+    ways: u8,
+    attributes: u8,
+    line_size: u16 align(1),
+    id: u32 align(1),
+};
+
 pub const RhctBody = extern struct {
     flags: u32 align(1) = 0,
     timebase_hz: u64 align(1),
@@ -164,6 +205,8 @@ comptime {
     checkLayout(SpcrBody, 44);
     checkLayout(BgrtBody, 20);
     checkLayout(McfgBody, 24);
+    checkLayout(PpttProcessor, 20);
+    checkLayout(PpttCache, 28);
     checkLayout(RhctBody, 20);
     checkLayout(RhctNodeHeader, 6);
     checkLayout(RhctIsaNode, 8);
@@ -176,4 +219,12 @@ comptime {
 test "the MCFG body is 24 bytes with the ECAM base at offset 8" {
     try std.testing.expectEqual(24, @sizeOf(McfgBody));
     try std.testing.expectEqual(8, @offsetOf(McfgBody, "base"));
+}
+
+test "the PPTT fields sit at the offsets of the ACPI 6.5 layout" {
+    try std.testing.expectEqual(16, @offsetOf(PpttProcessor, "private_count"));
+    try std.testing.expectEqual(12, @offsetOf(PpttCache, "size"));
+    try std.testing.expectEqual(20, @offsetOf(PpttCache, "ways"));
+    try std.testing.expectEqual(22, @offsetOf(PpttCache, "line_size"));
+    try std.testing.expectEqual(24, @offsetOf(PpttCache, "id"));
 }

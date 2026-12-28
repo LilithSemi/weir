@@ -170,6 +170,37 @@ pub const Processor = extern struct {
     family2: u16 align(1) = family2_rv64,
 };
 
+/// Cache Information in the SMBIOS 3.1 layout.
+pub const CacheInfo = extern struct {
+    pub const type_id: u8 = 7;
+    /// Level 1, not socketed, internal, enabled, operational mode unknown.
+    pub const l1_internal_enabled: u16 = 0x0380;
+    /// Bit 1: unknown.
+    pub const sram_unknown: u16 = 0x0002;
+
+    pub const Kind = enum(u8) {
+        instruction = 0x03,
+        data = 0x04,
+    };
+
+    header: Header,
+    designation: String,
+    configuration: u16 align(1),
+    /// In 1 KiB units. Bit 15 set: in 64 KiB units.
+    max_size: u16 align(1),
+    installed_size: u16 align(1),
+    supported_sram: u16 align(1) = sram_unknown,
+    current_sram: u16 align(1) = sram_unknown,
+    speed: u8 = 0,
+    /// 0x02: unknown.
+    error_correction: u8 = 0x02,
+    kind: Kind,
+    associativity: u8,
+    /// In 1 KiB units. Bit 31 set: in 64 KiB units.
+    max_size2: u32 align(1),
+    installed_size2: u32 align(1),
+};
+
 pub const OemStrings = extern struct {
     pub const type_id: u8 = 11;
 
@@ -305,6 +336,7 @@ comptime {
     checkLayout(Baseboard, 0x0f);
     checkLayout(Chassis, 0x15);
     checkLayout(Processor, 0x2a);
+    checkLayout(CacheInfo, 0x1b);
     checkLayout(OemStrings, 0x05);
     checkLayout(MemoryArray, 0x17);
     checkLayout(MemoryDevice, 0x1c);
@@ -319,6 +351,9 @@ test "fields sit at the offsets the SMBIOS specification gives" {
     try std.testing.expectEqual(@as(usize, 0x0b), @offsetOf(Baseboard, "chassis_handle"));
     try std.testing.expectEqual(@as(usize, 0x0d), @offsetOf(Chassis, "oem_defined"));
     try std.testing.expectEqual(@as(usize, 0x28), @offsetOf(Processor, "family2"));
+    try std.testing.expectEqual(@as(usize, 0x11), @offsetOf(CacheInfo, "kind"));
+    try std.testing.expectEqual(@as(usize, 0x13), @offsetOf(CacheInfo, "max_size2"));
+    try std.testing.expectEqual(@as(usize, 0x17), @offsetOf(CacheInfo, "installed_size2"));
     try std.testing.expectEqual(@as(usize, 0x0f), @offsetOf(MemoryArray, "ext_max_capacity"));
     try std.testing.expectEqual(@as(usize, 0x0c), @offsetOf(MemoryDevice, "size_mb"));
     try std.testing.expectEqual(@as(usize, 0x1b), @offsetOf(MemoryDevice, "attributes"));

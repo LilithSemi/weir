@@ -49,6 +49,8 @@ fn assembled() tbl.Assembled {
         .spd_module = soc.spd_info_base != null,
         .onboard = onboard,
         .hart_ids = soc.harts,
+        .l1i = if (soc.l1i) |c| .{ .size = c.size, .line = c.line, .sets = c.sets } else null,
+        .l1d = if (soc.l1d) |c| .{ .size = c.size, .line = c.line, .sets = c.sets } else null,
     });
 }
 

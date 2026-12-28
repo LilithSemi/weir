@@ -19,12 +19,14 @@ into memory and links them. These match the emulated machine exactly.
 lays a minimum set into a static buffer and stamps every checksum:
 
 - RSDP, which points at the XSDT.
-- XSDT, which lists the FADT, the MADT, the RHCT, the SPCR, the MCFG, the
-  SSDT and the BGRT.
+- XSDT, which lists the FADT, the MADT, the RHCT, the PPTT, the SPCR, the MCFG,
+  the SSDT and the BGRT.
 - FADT, hardware-reduced, whose `X_DSDT` points at the DSDT. It claims ACPI 6.6,
   the first revision that defines the RISC-V MADT structures below.
 - MADT, one RINTC per hart plus the PLIC structure.
 - RHCT, the hart timebase, ISA string and MMU type.
+- PPTT, one package with a node for each hart. Each hart node names its own L1
+  instruction and data caches when the cpu nodes of the device tree give them.
 - SPCR, the 16550 console.
 - MCFG and SSDT, only when the device tree has a `pci-host-ecam-generic` node.
   The MCFG gives the ECAM region of segment 0. The SSDT has the `PCI0` host

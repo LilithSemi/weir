@@ -19,6 +19,9 @@ Weir builds the structures the DMI core needs:
 - Baseboard.
 - Chassis.
 - Processor.
+- Cache information (type 7), one for each L1 cache that the cpu nodes of the
+  device tree give with `i-cache-size` or `d-cache-size` and the line size. The
+  processor names the data cache. A cache under 1 KiB gets no type 7.
 - Memory.
 - OEM strings (type 11), when the board file names an FPGA part or the device
   tree has a `harbor,spi-flash-port` node with partitions.

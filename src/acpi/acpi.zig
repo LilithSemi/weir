@@ -236,10 +236,13 @@ fn build(dsdt: ?[]const u8) !void {
     var rhct_buf: [512 + soc.hart_count * @sizeOf(structs.RhctHartInfo)]u8 = undefined;
     const rhct = tables.rhct(&rhct_buf, soc.timebase_hz, soc.cpu_isa, soc.mmu_type, &rhct_uids);
     const rhct_phys = try b.addTable("RHCT", rhct, 1);
+    var pptt_buf: [tables.ppttLen(soc.hart_count, 2)]u8 = undefined;
+    const pptt = tables.pptt(&pptt_buf, &rhct_uids, ppttCache(soc.l1i), ppttCache(soc.l1d));
+    const pptt_phys = try b.addTable("PPTT", pptt, 3);
     const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
     const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
-    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, spcr_phys, 0, 0, 0 };
-    var count: usize = 4;
+    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0 };
+    var count: usize = 5;
     if (try pciHost(&b)) |pci_phys| {
         entries[count..][0..2].* = pci_phys;
         count += 2;
@@ -260,6 +263,7 @@ fn build(dsdt: ?[]const u8) !void {
         "[acpi] MADT @ {x}, RHCT @ {x}, SPCR @ {x} (16550 @ {x}, PLIC @ {x})\n",
         .{ madt_phys, rhct_phys, spcr_phys, soc.uart_base, soc.plic_base },
     ) catch {};
+    console.out.print("[acpi] PPTT @ {x}, {d} byte(s)\n", .{ pptt_phys, pptt.len }) catch {};
     console.out.print(
         "[acpi] MADT: {d} hart(s), PLIC {d} sources, GSI base {d}, S-context {?d}\n",
         .{ madt_harts.len, soc.plic_ndev, plic_gsi_base, madt_harts[0].context },
@@ -281,6 +285,11 @@ fn build(dsdt: ?[]const u8) !void {
     }
 
     reportChecksums(rsdp_phys, xsdt_phys, fadt_phys);
+}
+
+fn ppttCache(cache: ?soc.Cache) ?tables.Cache {
+    const c = cache orelse return null;
+    return .{ .size = c.size, .line = c.line, .sets = c.sets };
 }
 
 var pci_ssdt_body: [512]u8 = undefined;

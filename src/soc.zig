@@ -869,6 +869,66 @@ fn readMmuType() u8 {
     return 0;
 }
 
+/// The geometry of one cache, in bytes and sets.
+pub const Cache = struct { size: u32, line: u32, sets: u32 };
+
+/// The L1 caches of each hart, from the cpu node props of the Devicetree
+/// specification. Every cpu node must give the same values.
+pub const l1i: ?Cache = if (has_dt) cacheOf(@embedFile("soc_dtb"), "i-cache") else null;
+pub const l1d: ?Cache = if (has_dt) cacheOf(@embedFile("soc_dtb"), "d-cache") else null;
+
+fn cacheOf(comptime dtb: []const u8, comptime prefix: []const u8) ?Cache {
+    return comptime cpuCache(dtb, prefix) catch @compileError(
+        "the cpu nodes give different " ++ prefix ++ "-size, " ++ prefix ++ "-line-size or " ++ prefix ++ "-sets values",
+    );
+}
+
+const CacheProps = struct { size: ?u32 = null, line: ?u32 = null, sets: ?u32 = null };
+
+fn cacheFromProps(p: CacheProps) ?Cache {
+    const size = p.size orelse return null;
+    const line = p.line orelse return null;
+    if (size == 0 or line == 0) return null;
+    const sets = p.sets orelse 0;
+    return .{ .size = size, .line = line, .sets = if (sets == 0) size / line else sets };
+}
+
+/// The cache that `prefix` (`i-cache` or `d-cache`) names in each cpu node.
+/// Null when the first cpu node does not give the size and the line size.
+fn cpuCache(dtb: []const u8, prefix: []const u8) error{Mismatch}!?Cache {
+    @setEvalBranchQuota(8_000_000);
+    var rd = conduit.dtree.Reader.initBuffer(dtb) catch return null;
+    var it = rd.nodeIterator();
+    var cpu_depth: ?usize = null;
+    var props: CacheProps = .{};
+    var first: ?(?Cache) = null;
+    while (it.next() catch return null) |node| switch (node) {
+        .begin => |bg| {
+            if (std.mem.startsWith(u8, bg.name, "cpu@")) {
+                cpu_depth = bg.depth;
+                props = .{};
+            }
+        },
+        .prop => |p| if (cpu_depth) |d| if (p.depth == d + 1 and p.value.len == 4 and
+            std.mem.startsWith(u8, p.name, prefix))
+        {
+            const value = std.mem.readInt(u32, p.value[0..4], .big);
+            const rest = p.name[prefix.len..];
+            if (std.mem.eql(u8, rest, "-size")) props.size = value;
+            if (std.mem.eql(u8, rest, "-line-size")) props.line = value;
+            if (std.mem.eql(u8, rest, "-sets")) props.sets = value;
+        },
+        .end => |e| if (cpu_depth) |d| if (e.depth == d) {
+            cpu_depth = null;
+            const cache = cacheFromProps(props);
+            if (first) |f| {
+                if (!std.meta.eql(f, cache)) return error.Mismatch;
+            } else first = cache;
+        },
+    };
+    return first orelse null;
+}
+
 // The QEMU fw-cfg MMIO base, read from the device tree (`qemu,fw-cfg-mmio`).
 // Weir pulls the machine's own ACPI tables through it (see acpi/qemu.zig). It is
 // not a conduit device class, so read it straight from the tree. Zero when no
@@ -1128,4 +1188,53 @@ test "the store bus error gate counts the cpu nodes with a property" {
     const dtb = @embedFile("soc_dtb");
     try std.testing.expectEqual(hart_count, comptime cpusWith(dtb, "riscv,isa"));
     try std.testing.expectEqual(@as(usize, 0), comptime cpusWith(dtb, "lilith,no-such-property"));
+}
+
+fn cacheTree(gpa: std.mem.Allocator, second_d_size: ?u32, sets: bool) ![]u8 {
+    var b = conduit.dtree.Builder.init(gpa);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.beginNode("cpus");
+    for (0..2) |i| {
+        try b.beginNode(if (i == 0) "cpu@0" else "cpu@1");
+        try b.propU32("reg", @intCast(i));
+        try b.propU32("i-cache-size", 32768);
+        try b.propU32("i-cache-line-size", 32);
+        if (sets) try b.propU32("i-cache-sets", 512);
+        const d_size = if (i == 1) second_d_size else 16384;
+        if (d_size) |s| try b.propU32("d-cache-size", s);
+        try b.propU32("d-cache-line-size", 64);
+        try b.beginNode("interrupt-controller");
+        try b.propU32("i-cache-size", 1);
+        try b.endNode();
+        try b.endNode();
+    }
+    try b.endNode();
+    try b.endNode();
+    return b.finish();
+}
+
+test "the l1 caches come from the cache props of the cpu nodes" {
+    const dtb = try cacheTree(std.testing.allocator, 16384, true);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectEqual(@as(?Cache, .{ .size = 32768, .line = 32, .sets = 512 }), try cpuCache(dtb, "i-cache"));
+    // No sets prop: one way, so the sets are the lines.
+    try std.testing.expectEqual(@as(?Cache, .{ .size = 16384, .line = 64, .sets = 256 }), try cpuCache(dtb, "d-cache"));
+}
+
+test "cpu nodes that give different cache values are an error" {
+    const dtb = try cacheTree(std.testing.allocator, 8192, false);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectError(error.Mismatch, cpuCache(dtb, "d-cache"));
+    const missing = try cacheTree(std.testing.allocator, null, false);
+    defer std.testing.allocator.free(missing);
+    try std.testing.expectError(error.Mismatch, cpuCache(missing, "d-cache"));
+}
+
+test "a cache with no size or no line size is not set" {
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .line = 32 }));
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 32768 }));
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 0, .line = 32 }));
+    try std.testing.expectEqual(@as(?Cache, null), cacheFromProps(.{ .size = 32768, .line = 0 }));
+    try std.testing.expectEqual(@as(?Cache, null), try cpuCache(&.{}, "i-cache"));
 }
