@@ -249,6 +249,42 @@ pub const MemoryDevice = extern struct {
     attributes: u8 = 0,
 };
 
+/// Onboard Devices Extended Information.
+pub const OnboardDevice = extern struct {
+    pub const type_id: u8 = 41;
+    /// Bit 7 of `kind`: the device is enabled.
+    pub const enabled: u8 = 0x80;
+
+    header: Header,
+    designation: String,
+    kind: u8,
+    instance: u8,
+    /// A device that is not on PCI has all ones in its address.
+    segment: u16 align(1) = 0xffff,
+    bus: u8 = 0xff,
+    devfn: u8 = 0xff,
+};
+
+/// Processor Additional Information with the RISC-V processor specific block.
+pub const ProcessorAdditional = extern struct {
+    pub const type_id: u8 = 44;
+    pub const arch_rv64: u8 = 0x07;
+    /// Version 1.0 of the RISC-V block.
+    pub const riscv_revision: u16 = 0x0100;
+
+    header: Header,
+    /// The handle of the type 4 structure.
+    ref_handle: u16 align(1),
+    /// The bytes of the block after `arch`.
+    block_len: u8 = 34,
+    arch: u8 = arch_rv64,
+    revision: u16 align(1) = riscv_revision,
+    hart_id: u64 align(1),
+    vendor_id: u64 align(1) = 0,
+    arch_id: u64 align(1) = 0,
+    impl_id: u64 align(1) = 0,
+};
+
 pub const End = extern struct {
     pub const type_id: u8 = 127;
 
@@ -272,6 +308,8 @@ comptime {
     checkLayout(OemStrings, 0x05);
     checkLayout(MemoryArray, 0x17);
     checkLayout(MemoryDevice, 0x1c);
+    checkLayout(OnboardDevice, 0x0b);
+    checkLayout(ProcessorAdditional, 0x2a);
     checkLayout(End, 0x04);
 }
 
@@ -285,6 +323,16 @@ test "fields sit at the offsets the SMBIOS specification gives" {
     try std.testing.expectEqual(@as(usize, 0x0c), @offsetOf(MemoryDevice, "size_mb"));
     try std.testing.expectEqual(@as(usize, 0x1b), @offsetOf(MemoryDevice, "attributes"));
     try std.testing.expectEqual(@as(usize, 0x10), @offsetOf(EntryPoint, "table_address"));
+    try std.testing.expectEqual(@as(usize, 0x07), @offsetOf(OnboardDevice, "segment"));
+    try std.testing.expectEqual(@as(usize, 0x0a), @offsetOf(OnboardDevice, "devfn"));
+    try std.testing.expectEqual(@as(usize, 0x06), @offsetOf(ProcessorAdditional, "block_len"));
+    try std.testing.expectEqual(@as(usize, 0x0a), @offsetOf(ProcessorAdditional, "hart_id"));
+    try std.testing.expectEqual(@as(usize, 0x22), @offsetOf(ProcessorAdditional, "impl_id"));
+}
+
+test "the RISC-V block length counts the bytes after the architecture type" {
+    const block = @sizeOf(ProcessorAdditional) - @offsetOf(ProcessorAdditional, "revision");
+    try std.testing.expectEqual(block, (ProcessorAdditional{ .header = undefined, .ref_handle = 0, .hart_id = 0 }).block_len);
 }
 
 test "a header takes its type and length from the structure" {

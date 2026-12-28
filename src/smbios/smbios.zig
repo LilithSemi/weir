@@ -26,6 +26,17 @@ pub const SMBIOS3_GUID = uefi.Guid{
     .node = .{ 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94 },
 };
 
+/// The devices of the tree that get a type 41 structure.
+const onboard: []const tbl.Onboard = blk: {
+    var list: []const tbl.Onboard = &.{};
+    if (soc.eth != null) list = list ++ &[1]tbl.Onboard{.{ .kind = .ethernet, .designation = "Ethernet 0" }};
+    if (soc.esp_at != null) list = list ++ &[1]tbl.Onboard{.{ .kind = .wireless_lan, .designation = "WiFi" }};
+    for (0..soc.sdhci_controllers.len) |i| {
+        list = list ++ &[1]tbl.Onboard{.{ .kind = .other, .designation = std.fmt.comptimePrint("SD {d}", .{i}) }};
+    }
+    break :blk list;
+};
+
 fn assembled() tbl.Assembled {
     return comptime tbl.assemble(board.info, .{
         .major = @intCast(config.version.major),
@@ -36,6 +47,8 @@ fn assembled() tbl.Assembled {
         .cpu_model = soc.cpu_model,
         .kernel_cmdline_extra = soc.mtdparts,
         .spd_module = soc.spd_info_base != null,
+        .onboard = onboard,
+        .hart_ids = soc.harts,
     });
 }
 
@@ -50,14 +63,18 @@ var entry: structs.EntryPoint align(16) = .{
 
 pub const Module = tbl.Module;
 
+/// The mvendorid, marchid and mimpid of the harts.
+pub const CpuIds = struct { vendor: u64, arch: u64, impl: u64 };
+
 /// Finish the tables for a machine with `ram_bytes` of RAM. A unit with no ID
 /// keeps the default serial number and UUID. A null module keeps the slots of
 /// the memory. Safe to call again.
 /// Call before publishing the config table.
-pub fn build(ram_bytes: u64, unit_id: ?u64, module: ?Module) void {
+pub fn build(ram_bytes: u64, unit_id: ?u64, module: ?Module, cpu: CpuIds) void {
     tbl.patchRam(comptime assembled(), &table, ram_bytes);
     if (unit_id) |id| tbl.patchUnitId(comptime assembled(), &table, id);
     if (module) |m| tbl.patchModule(comptime assembled(), &table, m);
+    tbl.patchCpuIds(comptime assembled(), &table, cpu.vendor, cpu.arch, cpu.impl);
     tbl.seal(&entry, @intFromPtr(&table));
 }
 

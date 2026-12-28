@@ -11,6 +11,7 @@ const uefi = std.os.uefi;
 const console = @import("../console/console.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const cpu = @import("../arch/riscv/cpu.zig");
+const csr = @import("../arch/riscv/csr.zig");
 const var_store = @import("../var/store.zig");
 const rt = @import("rt.zig");
 const keys = @import("keys.zig");
@@ -1787,7 +1788,12 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     // Publish SMBIOS/DMI so the OS sees real board info (dmidecode, /sys dmi).
     var spd_id: spd_info.Identity = undefined;
     var spd_maker: [jedec.name_max]u8 = undefined;
-    smbios.build(RAM_END - RAM_BASE, unit_id.read(), spdModule(&spd_id, &spd_maker));
+    // The ID CSRs of the boot hart. This code runs in M-mode.
+    smbios.build(RAM_END - RAM_BASE, unit_id.read(), spdModule(&spd_id, &spd_maker), .{
+        .vendor = csr.read("mvendorid"),
+        .arch = csr.read("marchid"),
+        .impl = csr.read("mimpid"),
+    });
     config_table[config_count] = .{
         .vendor_guid = smbios.SMBIOS3_GUID,
         .vendor_table = smbios.entryPoint(),

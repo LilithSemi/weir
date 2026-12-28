@@ -24,6 +24,21 @@ pub const Firmware = struct {
     kernel_cmdline_extra: []const u8 = "",
     /// The SoC reads the SPD of its memory, so type 17 gets the module at boot.
     spd_module: bool = false,
+    onboard: []const Onboard = &.{},
+    /// Each hart gets a type 44 structure.
+    hart_ids: []const u64 = &.{0},
+};
+
+/// A device on the board that the firmware controls.
+pub const Onboard = struct {
+    pub const Kind = enum(u8) {
+        other = 0x01,
+        ethernet = 0x05,
+        wireless_lan = 0x0b,
+    };
+
+    kind: Kind,
+    designation: []const u8,
 };
 
 pub const Assembled = struct {
@@ -38,6 +53,8 @@ pub const Assembled = struct {
     system_serial: usize,
     /// The memory that `patchModule` fills, when the SoC reads its SPD.
     runtime_module: ?ModuleSlots,
+    /// Offsets of the type 44 structures, which get the CPU IDs at boot.
+    cpu_blocks: []const usize,
 };
 
 /// Offsets of a type 17 structure and of its string slots.
@@ -65,6 +82,8 @@ const handle = struct {
     const oem_strings: u16 = 0x0b00;
     const memory_array: u16 = 0x1000;
     const memory_device: u16 = 0x1100;
+    const onboard: u16 = 0x2900;
+    const processor_additional: u16 = 0x2c00;
     const end: u16 = 0x7f00;
 };
 
@@ -226,6 +245,29 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         };
         _ = a.add(processor, s);
     }
+    var cpu_blocks: []const usize = &.{};
+    for (fw.hart_ids, 0..) |id, i| {
+        const additional: structs.ProcessorAdditional = .{
+            .header = .of(structs.ProcessorAdditional, handle.processor_additional + i),
+            .ref_handle = handle.processor,
+            .hart_id = id,
+        };
+        cpu_blocks = cpu_blocks ++ &[1]usize{a.add(additional, Strings{})};
+    }
+    for (fw.onboard, 0..) |d, i| {
+        var instance: u8 = 0;
+        for (fw.onboard[0 .. i + 1]) |e| {
+            if (e.kind == d.kind) instance += 1;
+        }
+        var s: Strings = .{};
+        const device: structs.OnboardDevice = .{
+            .header = .of(structs.OnboardDevice, handle.onboard + i),
+            .designation = s.add(d.designation),
+            .kind = @backingInt(d.kind) | structs.OnboardDevice.enabled,
+            .instance = instance,
+        };
+        _ = a.add(device, s);
+    }
     {
         var s: Strings = .{};
         if (info.board) |b| if (b.fpga_part.len > 0) {
@@ -320,6 +362,7 @@ pub fn assemble(comptime info: BoardInfo, comptime fw: Firmware) Assembled {
         .system = system_off,
         .system_serial = system_serial,
         .runtime_module = runtime_module,
+        .cpu_blocks = cpu_blocks,
     };
 }
 
@@ -359,6 +402,16 @@ pub fn patchModule(comptime a: Assembled, table: *[a.bytes.len]u8, m: Module) vo
     _ = std.fmt.bufPrint(table[slots.serial..][0..module_serial_slot.len], "{X:0>8}", .{std.mem.readInt(u32, &m.serial, .big)}) catch unreachable;
     fillSlot(table[slots.part..][0..module_part_slot.len], m.part);
     view(structs.MemoryDevice, table, slots.device).attributes = m.ranks;
+}
+
+/// Write the mvendorid, marchid and mimpid of the harts. Safe to call again.
+pub fn patchCpuIds(comptime a: Assembled, table: *[a.bytes.len]u8, vendor: u64, arch: u64, impl: u64) void {
+    inline for (a.cpu_blocks) |off| {
+        const block = view(structs.ProcessorAdditional, table, off);
+        block.vendor_id = vendor;
+        block.arch_id = arch;
+        block.impl_id = impl;
+    }
 }
 
 /// Copy `s` to a string slot, cut to the slot and padded with spaces. A byte
@@ -874,4 +927,73 @@ test "a socketed memory with no spd reader keeps the board vendor and the old sl
     try std.testing.expectEqualStrings("00000000", dimm.string(4));
     try std.testing.expectEqualStrings("Unknown", trimmed(dimm.string(6)));
     try std.testing.expectEqual(@as(u8, 0), dimm.formatted[0x1b]);
+}
+
+test "each hart gets a type 44 structure that points at the processor" {
+    const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .hart_ids = &.{ 0, 1 } };
+    const a = comptime assemble(.{}, fw);
+    inline for (.{ 0, 1 }) |i| {
+        const s = find(a.bytes, 44, i).?;
+        try std.testing.expectEqual(@as(u8, 0x2a), s.formatted[1]);
+        try std.testing.expectEqual(@as(u16, 0x2c00 + i), std.mem.readInt(u16, s.formatted[2..4], .little));
+        try std.testing.expectEqual(@as(u16, 0x0400), std.mem.readInt(u16, s.formatted[4..6], .little));
+        try std.testing.expectEqual(@as(u8, 34), s.formatted[6]); // block length
+        try std.testing.expectEqual(@as(u8, 0x07), s.formatted[7]); // RV64
+        try std.testing.expectEqual(@as(u16, 0x0100), std.mem.readInt(u16, s.formatted[8..10], .little));
+        try std.testing.expectEqual(@as(u64, i), std.mem.readInt(u64, s.formatted[0x0a..0x12], .little));
+        try std.testing.expectEqualStrings("\x00", s.strings); // no strings
+    }
+    try std.testing.expect(find(a.bytes, 44, 2) == null);
+}
+
+test "a CPU ID patch writes the IDs into each type 44 structure" {
+    const fw: Firmware = .{ .major = 0, .minor = 1, .patch = 0, .release_date = "01/01/2026", .hart_ids = &.{ 0, 1 } };
+    const a = comptime assemble(.{}, fw);
+    var table = a.bytes[0..a.bytes.len].*;
+    patchCpuIds(a, &table, 0x489, 0x8000_0000_0000_0007, 0x2024_0101);
+
+    inline for (.{ 0, 1 }) |i| {
+        const s = find(&table, 44, i).?.formatted;
+        try std.testing.expectEqual(@as(u64, i), std.mem.readInt(u64, s[0x0a..0x12], .little));
+        try std.testing.expectEqual(@as(u64, 0x489), std.mem.readInt(u64, s[0x12..0x1a], .little));
+        try std.testing.expectEqual(@as(u64, 0x8000_0000_0000_0007), std.mem.readInt(u64, s[0x1a..0x22], .little));
+        try std.testing.expectEqual(@as(u64, 0x2024_0101), std.mem.readInt(u64, s[0x22..0x2a], .little));
+    }
+    try std.testing.expect(find(&table, 127, 0) != null);
+}
+
+test "a default board has one type 44 structure for hart 0" {
+    const table = defaultTable();
+    const s = find(&table, 44, 0).?.formatted;
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, s[0x0a..0x12], .little));
+    try std.testing.expect(find(&table, 44, 1) == null);
+    try std.testing.expect(find(&table, 41, 0) == null);
+}
+
+test "each onboard device gets a type 41 structure with no PCI address" {
+    const fw: Firmware = .{
+        .major = 0,
+        .minor = 1,
+        .patch = 0,
+        .release_date = "01/01/2026",
+        .onboard = &.{
+            .{ .kind = .ethernet, .designation = "Ethernet 0" },
+            .{ .kind = .other, .designation = "SD 0" },
+            .{ .kind = .other, .designation = "SD 1" },
+        },
+    };
+    const a = comptime assemble(.{}, fw);
+
+    const eth = find(a.bytes, 41, 0).?;
+    try std.testing.expectEqualSlices(u8, &.{
+        0x29, 0x0b, 0x00, 0x29, 0x01, 0x85, 0x01, 0xff, 0xff, 0xff, 0xff,
+    }, eth.formatted);
+    try std.testing.expectEqualStrings("Ethernet 0", eth.string(1));
+
+    const sd1 = find(a.bytes, 41, 2).?;
+    try std.testing.expectEqual(@as(u16, 0x2902), std.mem.readInt(u16, sd1.formatted[2..4], .little));
+    try std.testing.expectEqual(@as(u8, 0x81), sd1.formatted[5]);
+    try std.testing.expectEqual(@as(u8, 2), sd1.formatted[6]); // second of its kind
+    try std.testing.expectEqualStrings("SD 1", sd1.string(1));
+    try std.testing.expect(find(a.bytes, 41, 3) == null);
 }
