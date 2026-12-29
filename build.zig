@@ -1428,5 +1428,6 @@ pub fn build(b: *std.Build) void {
         const weir_img = make_img.addOutputFileArg("weir.img");
         const install_img = b.addInstallBinFile(weir_img, "weir.img");
         b.getInstallStep().dependOn(&install_img.step);
+        b.getInstallStep().dependOn(&b.addInstallArtifact(flash_packer, .{}).step);
     }
 }

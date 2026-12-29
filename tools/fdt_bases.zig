@@ -47,6 +47,11 @@ pub const Bases = struct {
     /// The lowest address in RAM that a child of /reserved-memory covers. Null
     /// when no child overlaps RAM.
     reserved_low: ?u64 = null,
+    /// The tree has a `lilithsemi,albion-mailbox` node.
+    has_albion: bool = false,
+    /// The `river-albion` partition with the enclave firmware. 0 when absent.
+    albion_off: u64 = 0,
+    albion_max: u64 = 0,
 };
 
 /// Per-node state gathered while descending the tree. A node's `reg` is decoded
@@ -69,6 +74,7 @@ const Node = struct {
     part_size: u64 = 0,
     part_is_fsbl: bool = false,
     part_is_firmware: bool = false,
+    part_is_albion: bool = false,
     /// The node is /reserved-memory, the parent of reserved ranges.
     is_reserved: bool = false,
 };
@@ -141,6 +147,10 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) error{TooManyReservedRanges}
                     out.fw_off = nd.part_off;
                     out.fw_max = nd.part_size;
                 }
+                if (nd.is_partition and nd.part_is_albion) {
+                    out.albion_off = nd.part_off;
+                    out.albion_max = nd.part_size;
+                }
                 if (sp > 0) sp -= 1;
             },
             .prop => |p| {
@@ -154,6 +164,7 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) error{TooManyReservedRanges}
                 if (std.mem.eql(u8, p.name, "compatible")) {
                     if (std.mem.indexOf(u8, p.value, "jedec,spi-nor") != null) cur.is_flash = true;
                     if (std.mem.indexOf(u8, p.value, "mmio-sram") != null) cur.is_sram = true;
+                    if (std.mem.indexOf(u8, p.value, "lilithsemi,albion-mailbox") != null) out.has_albion = true;
                 }
                 // A `fixed-partitions` leaf's reg = <offset size> (1 cell each);
                 // its label names the slot. river-fsbl gives the FSBL XIP origin,
@@ -166,6 +177,7 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) error{TooManyReservedRanges}
                     if (std.mem.eql(u8, p.name, "label")) {
                         if (std.mem.indexOf(u8, p.value, "river-fsbl") != null) cur.part_is_fsbl = true;
                         if (std.mem.indexOf(u8, p.value, "river-firmware") != null) cur.part_is_firmware = true;
+                        if (std.mem.indexOf(u8, p.value, "river-albion") != null) cur.part_is_albion = true;
                     }
                 }
                 // A node's reg is decoded with its parent's cell counts.

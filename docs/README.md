@@ -11,6 +11,7 @@
 - [fwupd.md](fwupd.md) - updating Weir from Linux with fwupd.
 - [measured-boot.md](measured-boot.md) - the TPM measurement chain and event log.
 - [fsbl.md](fsbl.md) - the first-stage boot loader (loads the firmware, trains the DDR).
+- [albion.md](albion.md) - booting through the Albion enclave and packing signed images.
 - [device-tree.md](device-tree.md) - the device-tree bindings Weir reads.
 - [porting.md](porting.md) - how to port Weir to different hardware.
 - [testing.md](testing.md) - how to test on QEMU and on hardware.

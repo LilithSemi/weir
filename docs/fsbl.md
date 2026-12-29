@@ -124,6 +124,9 @@ writable state, its `.data`, `.bss`, and stack, in the DRAM window, or in on-chi
 SRAM when the tree has an `mmio-sram` node. The `.data` load image stays in
 flash, and step 2 above copies it to its runtime address.
 
+On a tree with an Albion mailbox node, the FSBL boots the main firmware through
+the enclave. See [albion.md](albion.md).
+
 ## Building
 
 ```

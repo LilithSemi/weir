@@ -79,6 +79,9 @@ Weir expects these limits on the Linux side:
 - A partition whose bit is set in `FlashLock` cannot be erased or programmed by
   any CPU access until the next reset. See [uefi.md](uefi.md#flashlock).
 
+On a board with an Albion enclave, `weir.img` holds only the FSBL. See
+[albion.md](albion.md) to pack a signed image.
+
 MTD partitions are listed in `/proc/mtd`, and a partition needs an erase before
 a write. `flashcp` is the usual tool. The `fixed-partitions` labels name the
 partitions. See [device-tree.md](device-tree.md) for the partition labels.
