@@ -260,6 +260,28 @@ const flash_partitions_arr: [flashScan().partitions().len]FlashPartition = blk: 
 /// the lock mask.
 pub const flash_partitions: []const FlashPartition = &flash_partitions_arr;
 
+/// The Albion enclave of the host, when the tree has its mailbox.
+pub const Albion = struct {
+    /// Channel 0 starts here. Channel 1 follows at 8 KiB.
+    mailbox: usize,
+    /// The read only boot status port.
+    boot: usize,
+    /// The `river-albion` flash partition with the enclave firmware.
+    firmware: FlashPartition,
+};
+
+pub const albion: ?Albion = if (!has_dt) null else blk: {
+    @setEvalBranchQuota(4_000_000);
+    const dtb = @embedFile("soc_dtb");
+    const mailbox_node = dt_reg.first(dtb, "lilithsemi,albion-mailbox") orelse break :blk null;
+    const boot = dt_reg.first(dtb, "lilithsemi,albion-boot-status") orelse
+        @compileError("the tree has an Albion mailbox but no lilithsemi,albion-boot-status node");
+    const index = flash_dt.findPartition(flash_partitions, "river-albion") orelse
+        @compileError("the tree has an Albion mailbox but no river-albion flash partition");
+    if (mailbox_node.base % 0x2000 != 0) @compileError("the Albion mailbox is not on an 8 KiB boundary");
+    break :blk .{ .mailbox = @intCast(mailbox_node.base), .boot = @intCast(boot.base), .firmware = flash_partitions[index] };
+};
+
 /// The partitions of the `harbor,spi-flash-port` node as a Linux `mtdparts=`
 /// argument. Under ACPI, Linux reads no partitions from the tree. The mtd id is
 /// the `label` of the port node, or `harbor-spi-flash`, the name of the Harbor

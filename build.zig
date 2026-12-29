@@ -56,6 +56,23 @@ fn socModule(
     return .{ .soc = soc_mod, .opts = soc_opts_mod };
 }
 
+/// The values that the FSBL and main Weir share for the Albion enclave.
+fn albionModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    conduit_mod: *std.Build.Module,
+) *std.Build.Module {
+    const albion_mod = b.createModule(.{
+        .root_source_file = b.path("src/albion.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    albion_mod.addImport("conduit", conduit_mod);
+    return albion_mod;
+}
+
 /// Builds the FSBL for the tree `dtb`, with the soc module of that tree.
 fn fsblBin(
     b: *std.Build,
@@ -74,6 +91,7 @@ fn fsblBin(
     });
     fmod.addImport("soc", soc_mod); // SoC addresses, comptime from the DT
     fmod.addImport("conduit", conduit_mod);
+    fmod.addImport("albion", albionModule(b, target, optimize, conduit_mod));
     // Share the TPM2 command layer (which pulls in the TIS transport) and the
     // handoff record so the FSBL can measure main Weir into the TPM.
     const fsbl_tpm2_mod = b.createModule(.{
@@ -582,9 +600,11 @@ pub fn build(b: *std.Build) void {
     const soc = socModule(b, target, optimize, conduit_mod, dtb_path);
     const soc_mod = soc.soc;
     const soc_opts_mod = soc.opts;
+    const albion_mod = albionModule(b, target, optimize, conduit_mod);
 
     mod.addImport("soc", soc_mod);
     mod.addImport("conduit", conduit_mod);
+    mod.addImport("albion", albion_mod);
     const tenstorrent_dep = b.dependency("tenstorrent", .{
         .target = target,
         .optimize = optimize,
@@ -701,6 +721,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tree_facts_test_mod })).step);
+    // The firmware conduit is riscv64, so host tests that need conduit get a
+    // host build of it.
+    const conduit_host = b.dependency("conduit", .{
+        .target = b.graph.host,
+        .optimize = optimize,
+        .@"resource-cap" = facts.resource_cap,
+    }).module("conduit");
     const pure_tests = [_][]const u8{
         "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",
@@ -717,6 +744,7 @@ pub fn build(b: *std.Build) void {
         "src/acpi/aml.zig",
         "src/acpi/madt.zig",
         "src/acpi/tables.zig",
+        "src/albion.zig",
         "src/apps/format.zig",
         "src/arch/riscv/page_walk.zig",
         "src/boot/extlinux.zig",
@@ -767,6 +795,10 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             }),
         });
+        // The Albion values take the manifest size from conduit.
+        if (std.mem.eql(u8, path, "src/albion.zig")) {
+            t.root_module.addImport("conduit", conduit_host);
+        }
         // The uSWID test compares its magic with the one in the capsule module.
         if (std.mem.eql(u8, path, "src/uswid/blob.zig")) {
             t.root_module.addAnonymousImport("capsule_format", .{ .root_source_file = b.path("src/capsule/format.zig") });
@@ -782,13 +814,7 @@ pub fn build(b: *std.Build) void {
     // device tree. Built for the host against the same tree and the same
     // conduit, its tests exercise the exact comptime path the firmware uses, so
     // a tree that stops declaring something fails `zig build test` and not a
-    // board. It needs a host build of conduit, because the firmware one is
-    // riscv64.
-    const conduit_host = b.dependency("conduit", .{
-        .target = b.graph.host,
-        .optimize = optimize,
-        .@"resource-cap" = facts.resource_cap,
-    }).module("conduit");
+    // board.
 
     const fat_test_mod = b.createModule(.{
         .root_source_file = b.path("src/fat_read_region_test.zig"),
@@ -850,6 +876,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = copy_mem_test_mod })).step);
+    // src/soc.zig resolves every SoC parameter at comptime from the embedded
+    // device tree. Built for the host against the same tree and the same
+    // conduit, its tests exercise the exact comptime path the firmware uses, so
+    // a tree that stops declaring something fails `zig build test` and not a
+    // board.
     const soc_test_mod = b.createModule(.{
         .root_source_file = b.path("src/soc.zig"),
         .target = b.graph.host,
