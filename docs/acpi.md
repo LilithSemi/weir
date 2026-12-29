@@ -46,6 +46,10 @@ desired perf and the delivered counter are SBI registers, and the reference
 counter is the `time` CSR. Linux then binds `cppc_cpufreq` and shows the
 clock.
 
+With `-Daml`, the provided DSDT must have the processor devices, named
+`\_SB.C000`, `\_SB.C001` and so on in hart order, and no `\_SB._OSC`. Weir
+then adds an SSDT with `\_SB._OSC` and a `_CPC` in each processor.
+
 ## Interrupts
 
 On the ACPI path the OS gets the PLIC's GSI base, source count, register window

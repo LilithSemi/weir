@@ -200,11 +200,26 @@ fn buildDsdt() []u8 {
             n += 1;
         }
     }
-    const cpus: ?aml.Cpus = if (cppc_values) |v| .{
+    return aml.buildScope(&dsdt_body, dsdt_devs[0..n], cppcCpus());
+}
+
+fn cppcCpus() ?aml.Cpus {
+    const v = cppc_values orelse return null;
+    return .{
         .uids = &rhct_uids,
         .values = .{ .perf = v.perf, .reference_perf = v.reference_perf, .freq_mhz = v.freq_mhz },
-    } else null;
-    return aml.buildScope(&dsdt_body, dsdt_devs[0..n], cpus);
+    };
+}
+
+var cppc_ssdt_body: [128 + soc.hart_count * 128]u8 = undefined;
+
+// The provided AML has the processor devices but no `_CPC`. An SSDT adds
+// `_OSC` and the `_CPC` of each processor.
+fn cppcSsdt(b: *almanac.Builder) !?u64 {
+    const cpus = cppcCpus() orelse return null;
+    const phys = try b.addTable("SSDT", aml.buildCppcScope(&cppc_ssdt_body, cpus), 2);
+    console.out.print("[acpi] SSDT @ {x} (cppc)\n", .{phys}) catch {};
+    return phys;
 }
 
 fn build(dsdt: ?[]const u8) !void {
@@ -249,8 +264,12 @@ fn build(dsdt: ?[]const u8) !void {
     const pptt_phys = try b.addTable("PPTT", pptt, 3);
     const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
     const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
-    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0 };
+    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0, 0 };
     var count: usize = 5;
+    if (dsdt != null) if (try cppcSsdt(&b)) |phys| {
+        entries[count] = phys;
+        count += 1;
+    };
     if (try pciHost(&b)) |pci_phys| {
         entries[count..][0..2].* = pci_phys;
         count += 2;
