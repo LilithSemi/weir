@@ -7,11 +7,12 @@ const soc = @import("soc");
 const clint = @import("../arch/riscv/clint.zig");
 const pci = @import("../pci/pci.zig");
 const mailbox = @import("../mailbox/mailbox.zig");
+const dma = @import("../dma.zig");
 
 const virtio_gpu = conduit.driver.virtio_gpu;
 const gpu_type = 16;
 
-var dev: virtio_gpu.Virtio = undefined; // zippy:ignore unsafe_undefined
+const dev = &dma.region.gpu;
 var probed = false;
 var found = false;
 var ready = false;
@@ -30,7 +31,7 @@ pub fn init() ?virtio_gpu.Display {
 fn probe() bool {
     const options: virtio_gpu.Options = .{ .now_us = clint.nowUs };
     for (soc.virtio_devices) |vd| {
-        dev = virtio_gpu.bindTransport(.{ .mmio = .{
+        dev.* = virtio_gpu.bindTransport(.{ .mmio = .{
             .regs = if (mailbox.enabled) mailbox.regs(vd.base) else conduit.Mmio.direct(vd.base),
         } }, options);
         if (dev.start()) return true;
@@ -39,7 +40,7 @@ fn probe() bool {
         const kind = pci.virtioType(index) orelse continue;
         if (kind != gpu_type) continue;
         const transport = pci.openVirtio(index) orelse continue;
-        dev = virtio_gpu.bindTransport(.{ .pci = transport }, options);
+        dev.* = virtio_gpu.bindTransport(.{ .pci = transport }, options);
         if (!pci.enableBusMaster(index)) continue;
         const started = dev.start();
         if (!pci.checkDead(index) and started) {

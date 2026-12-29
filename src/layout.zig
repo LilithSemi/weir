@@ -12,6 +12,10 @@ pub const small_below = 128 * mib;
 /// Weir does not support less RAM than this.
 pub const min_ram = 16 * mib;
 
+/// Device structs that a DMA master reads or writes live here, below the
+/// handoff page and out of the image.
+pub const dma_size: u64 = 128 * kib;
+
 pub const Layout = struct {
     /// End of the reserved firmware window.
     fw_window: u64,
@@ -31,10 +35,12 @@ pub const Layout = struct {
     payload_stacks: usize,
     /// The page that holds the record the FSBL leaves for the main firmware.
     handoff: u64,
+    /// The region for device DMA structs. It is dma_size bytes.
+    dma: u64,
 
     /// The firmware image, with its stacks, must end at or below this offset.
     pub fn imageLimit(l: Layout) u64 {
-        return @min(l.fw_window, l.acpi_pool, l.handoff);
+        return @min(l.fw_window, l.acpi_pool, l.dma);
     }
 
     /// The first image must end at or below this offset.
@@ -62,6 +68,7 @@ pub fn compute(ram_size: u64, hart_count: usize) Layout {
         .initrd_size = 512 * mib,
         .payload_stacks = 8,
         .handoff = 32 * mib - 4 * kib,
+        .dma = 32 * mib - 4 * kib - dma_size,
     };
     // With one hart the image has one payload stack and fits in 2 MiB.
     const fw_window: u64 = if (hart_count == 1) 2 * mib else 4 * mib;
@@ -78,6 +85,7 @@ pub fn compute(ram_size: u64, hart_count: usize) Layout {
         .initrd_size = 0,
         .payload_stacks = hart_count,
         .handoff = fw_window - 64 * kib - 4 * kib,
+        .dma = fw_window - 64 * kib - 4 * kib - dma_size,
     };
 }
 
@@ -128,7 +136,8 @@ test "the large layout keeps the fixed offsets" {
         try testing.expectEqual(@as(u64, 512 << 20), l.initrd_size);
         try testing.expectEqual(@as(usize, 8), l.payload_stacks);
         try testing.expectEqual(@as(u64, 0x01ff_f000), l.handoff);
-        try testing.expectEqual(@as(u64, 0x01ff_f000), l.imageLimit());
+        try testing.expectEqual(@as(u64, 0x01fd_f000), l.dma);
+        try testing.expectEqual(@as(u64, 0x01fd_f000), l.imageLimit());
         try testing.expectEqual(l.acpi_pool, l.loadLimit());
     }
 }
@@ -159,7 +168,8 @@ test "the small layout fits in RAM without overlap" {
         try testing.expectEqual(@as(u64, 0), l.initrd_size);
         try testing.expectEqual(@as(usize, 2), l.payload_stacks);
         try testing.expectEqual(l.acpi_pool - 4 * kib, l.handoff);
-        try testing.expectEqual(l.handoff, l.imageLimit());
+        try testing.expectEqual(l.handoff - dma_size, l.dma);
+        try testing.expectEqual(l.dma, l.imageLimit());
         try testing.expectEqual(l.staging, l.loadLimit());
     }
 }
@@ -179,7 +189,8 @@ test "the small layout with one hart has a 2 MiB firmware window" {
     try testing.expectEqual(@as(u64, 2 * mib), l.load_base);
     try testing.expectEqual(l.fw_window, l.acpi_pool + l.acpi_pool_size);
     try testing.expectEqual(l.acpi_pool - 4 * kib, l.handoff);
-    try testing.expectEqual(l.handoff, l.imageLimit());
+    try testing.expectEqual(l.handoff - dma_size, l.dma);
+    try testing.expectEqual(l.dma, l.imageLimit());
 }
 
 test "the boot stacks follow the largest hart ID in the small layout only" {

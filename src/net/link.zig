@@ -5,13 +5,11 @@ const conduit = @import("conduit");
 const soc = @import("soc");
 const clint = @import("../arch/riscv/clint.zig");
 const unit_id = @import("../drivers/unit_id.zig");
+const dma = @import("../dma.zig");
 const eth = @import("eth.zig");
 
 const harbor_eth = conduit.driver.harbor_eth;
 
-// The descriptors and frame buffers hold no initial data, so they stay out of
-// the image.
-var buffers: harbor_eth.Buffers linksection(".noinit") = undefined;
 var device: harbor_eth.HarborEth = undefined;
 
 /// The address from the tree, or a locally administered one.
@@ -28,9 +26,10 @@ fn nowUs() u64 {
 /// Resets the MAC and the PHY and sets the address `mac`. Call it once.
 pub fn bind(mac: eth.Mac) error{ NoDevice, BadId, NoPhy, UnsupportedPhy }!*harbor_eth.HarborEth {
     const e = soc.eth orelse return error.NoDevice;
-    const end = @as(u64, @intFromPtr(&buffers)) + @sizeOf(harbor_eth.Buffers);
+    const buffers = &dma.region.eth;
+    const end = @as(u64, @intFromPtr(buffers)) + @sizeOf(harbor_eth.Buffers);
     if (end > @as(u64, 1) << 32) return error.BadId;
-    device = harbor_eth.bind(conduit.Mmio.direct(e.base), &buffers, .{
+    device = harbor_eth.bind(conduit.Mmio.direct(e.base), buffers, .{
         .clock_hz = e.clock_hz,
         .phy_addr = e.phy_addr,
         .rgmii_delays = e.rgmii_delays,

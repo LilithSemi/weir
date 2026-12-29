@@ -9,11 +9,11 @@ const soc = @import("soc");
 const block = @import("../block/block.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const console = @import("../console/console.zig");
+const dma = @import("../dma.zig");
 
 // One driver instance per native SD/MMC host. init() binds a slot before any
-// accessor reads it. bind() builds the full driver state, so zero-init would
-// leave an invalid device. A zero-length array when the platform has no host.
-var devs: [soc.sdhci_count]conduit.driver.harbor_sdio.HarborSdio = undefined; // zippy:ignore unsafe_undefined
+// accessor reads it. A zero-length array when the platform has no host.
+const devs = &dma.region.sdio;
 
 /// The SD/MMC CID accessor, shared with the SPI card path.
 pub const Cid = conduit.driver.harbor_sdio.HarborSdio.Cid;

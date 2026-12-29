@@ -127,9 +127,11 @@ const main_template =
     \\    . = ALIGN(16);
     \\    .noinit (NOLOAD) : {{ *(.noinit .noinit.*) }}
     \\    . = ALIGN(16);
-    \\    _stacks_bottom = .;
-    \\    . = . + STACK_SIZE * BOOT_STACKS;
-    \\    _stacks_top = .;
+    \\    .stacks (NOLOAD) : {{
+    \\        _stacks_bottom = .;
+    \\        . = . + STACK_SIZE * BOOT_STACKS;
+    \\        _stacks_top = .;
+    \\    }}
     \\    ASSERT(_stacks_top <= RAM_BASE + 0x{x}, "Weir does not fit in its firmware window. Build with -Doptimize=ReleaseFast or ReleaseSmall, or use a board with more RAM.")
     \\    /DISCARD/ : {{
     \\        *(.comment) *(.note .note.*) *(.eh_frame .eh_frame_hdr) *(.riscv.attributes)

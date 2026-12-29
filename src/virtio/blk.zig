@@ -9,6 +9,7 @@ const block = @import("../block/block.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const pci = @import("../pci/pci.zig");
 const mailbox = @import("../mailbox/mailbox.zig");
+const dma = @import("../dma.zig");
 
 const virtio_blk = conduit.driver.virtio_blk;
 const block_type = 2;
@@ -26,7 +27,7 @@ pub const Disk = struct {
 };
 
 // init() fills a disk before any reader sees it.
-var disks: [max_disks]Disk = undefined; // zippy:ignore unsafe_undefined
+const disks = &dma.region.disks;
 var count: usize = 0;
 var probed = false;
 

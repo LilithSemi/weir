@@ -80,3 +80,7 @@ pub fn useFsblSize() ?usize {
     usable_end = @min(usable_end, ram_end);
     return size;
 }
+
+/// The region for device DMA structs, outside the image.
+pub const dma_base: usize = ram_base + plan().dma;
+pub const dma_size: usize = layout.dma_size;
