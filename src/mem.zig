@@ -73,7 +73,7 @@ pub var ram_end: usize = ram_end_default;
 /// Call it before anything takes memory from the top of RAM. Gives the size it
 /// took, or null when the tree size stays.
 pub fn useFsblSize() ?usize {
-    const found = boot_handoff.fsblRamSize(ram_base, soc.ram_size, soc.hart_count) orelse return null;
+    const found = boot_handoff.fsblRamSize() orelse return null;
     if (found >= soc.ram_size or found < layout.minSize(soc.ram_size)) return null;
     const size: usize = @intCast(found);
     ram_end = ram_base + size;

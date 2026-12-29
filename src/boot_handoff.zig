@@ -49,20 +49,72 @@ pub fn publish(ram_base: usize, tree_size: u64, hart_count: usize, found_size: u
     rec.magic = MAGIC;
 }
 
-fn valid(ram_base: usize, ram_size: u64, hart_count: usize) ?*const volatile Record {
-    const r = record(ram_base, ram_size, hart_count);
-    return if (r.magic == MAGIC) r else null;
+pub const Reason = enum { no_record, bad_ram_size, bad_pcr0_flag };
+
+// The record comes from code that nobody trusts, and DMA can change it in
+// place. Weir reads it one time and uses only this copy.
+var taken: ?Record = null;
+
+/// Gives null when every field of `r` is good for a tree of `tree_size`.
+pub fn check(r: Record, tree_size: u64) ?Reason {
+    if (r.magic != MAGIC) return .no_record;
+    if (r.ram_size % 4096 != 0 or r.ram_size > tree_size or r.ram_size < minRamSize(tree_size))
+        return .bad_ram_size;
+    if (r.pcr0_valid > 1) return .bad_pcr0_flag;
+    return null;
 }
 
-/// Read side. Return the FSBL's PCR 0 digest if it measured Weir, else null.
-pub fn fsblPcr0(ram_base: usize, ram_size: u64, hart_count: usize) ?[32]u8 {
-    const r = valid(ram_base, ram_size, hart_count) orelse return null;
-    if (r.pcr0_valid == 0) return null;
-    return r.pcr0_digest;
+/// Copies the record and checks the copy. Call it one time, after the .bss
+/// clear and before any read of the record.
+pub fn take(ram_base: usize, tree_size: u64, hart_count: usize) ?Reason {
+    const copy: Record = record(ram_base, tree_size, hart_count).*;
+    if (check(copy, tree_size)) |reason| return reason;
+    taken = copy;
+    return null;
 }
 
-/// Read side. The RAM size that the FSBL found, or null with no FSBL.
-pub fn fsblRamSize(ram_base: usize, ram_size: u64, hart_count: usize) ?u64 {
-    const r = valid(ram_base, ram_size, hart_count) orelse return null;
+/// The FSBL's PCR 0 digest if it measured Weir, else null.
+pub fn fsblPcr0() ?[32]u8 {
+    const r = taken orelse return null;
+    return if (r.pcr0_valid == 1) r.pcr0_digest else null;
+}
+
+/// The RAM size that the FSBL found, or null with no good record.
+pub fn fsblRamSize() ?u64 {
+    const r = taken orelse return null;
     return r.ram_size;
+}
+
+/// Offset of the dma region from the RAM base. The FSBL keeps the manifest
+/// below it.
+pub fn dmaOffset(ram_size: u64, hart_count: usize) usize {
+    return @intCast(layout.compute(ram_size, hart_count).dma);
+}
+
+const testing = @import("std").testing;
+
+fn good() Record {
+    return .{ .magic = MAGIC, .pcr0_valid = 1, .pcr0_digest = @splat(7), .ram_size = 1 << 30 };
+}
+
+test "a good record passes" {
+    try testing.expectEqual(@as(?Reason, null), check(good(), 1 << 30));
+}
+
+test "a record with a bad field is refused" {
+    var r = good();
+    r.magic = 0;
+    try testing.expectEqual(@as(?Reason, .no_record), check(r, 1 << 30));
+    r = good();
+    r.ram_size = (1 << 30) + 1;
+    try testing.expectEqual(@as(?Reason, .bad_ram_size), check(r, 1 << 30));
+    r = good();
+    r.ram_size = 2 << 30;
+    try testing.expectEqual(@as(?Reason, .bad_ram_size), check(r, 1 << 30));
+    r = good();
+    r.ram_size = 64 << 20;
+    try testing.expectEqual(@as(?Reason, .bad_ram_size), check(r, 1 << 30));
+    r = good();
+    r.pcr0_valid = 2;
+    try testing.expectEqual(@as(?Reason, .bad_pcr0_flag), check(r, 1 << 30));
 }

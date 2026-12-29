@@ -96,6 +96,8 @@ pub fn boot(hartid: usize, dtb: usize) void {
     ) catch {};
     platform.report();
     aia.init();
+    if (boot_handoff.take(mem.ram_base, soc.ram_size, soc.hart_count)) |reason| if (reason != .no_record)
+        console.out.print("[plat] the fsbl record has a bad field ({s}). Weir does not use it\n", .{@tagName(reason)}) catch {};
     if (mem.useFsblSize()) |size| console.out.print(
         "[plat] the fsbl found {d} MiB of ram, the tree gives {d} MiB\n",
         .{ size >> 20, soc.ram_size >> 20 },
@@ -141,7 +143,7 @@ pub fn boot(hartid: usize, dtb: usize) void {
         if (acpi_qemu.injectTpm2(platform.tpmBase())) |area| tpm.setLogArea(area.addr, area.len);
     }
     tpm.init();
-    if (boot_handoff.fsblPcr0(mem.ram_base, soc.ram_size, soc.hart_count)) |digest| {
+    if (boot_handoff.fsblPcr0()) |digest| {
         tpm.recordPrior(tpm.PCR_FIRMWARE, tpm.EV_POST_CODE, &digest, "weir firmware (FSBL)");
     } else {
         tpm.measureSelf(mem.ram_base);

@@ -749,6 +749,7 @@ pub fn build(b: *std.Build) void {
         "src/arch/riscv/page_walk.zig",
         "src/block/chunks.zig",
         "src/boot/extlinux.zig",
+        "src/boot_handoff.zig",
         "src/boot/key_option.zig",
         "src/release_date.zig",
         "src/boot/linux_image.zig",
