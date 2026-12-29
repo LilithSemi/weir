@@ -9,6 +9,8 @@ const block = @import("block.zig");
 const virtio = @import("../virtio/blk.zig");
 const sdhci = @import("../drivers/sdhci.zig");
 const sd_spi = @import("../drivers/sd_spi.zig");
+const dma = @import("../dma.zig");
+const Bounce = @import("bounce.zig").Bounce;
 const platform = @import("../platform.zig");
 
 /// The value is in the disk device path of Boot#### options, so a value never changes.
@@ -96,8 +98,8 @@ fn infoFromCid(cid: sd_spi.Cid) Info {
 // One SdSpi per SPI master, at a stable module address so each block device's
 // ctx pointer stays valid. Array var-decls are filled before any read. The slice
 // lets the probe loop index a runtime value even when no SPI master exists.
-var spi_cards_arr: [soc.spi_count]sd_spi.SdSpi = undefined;
-const spi_cards: []sd_spi.SdSpi = &spi_cards_arr;
+const spi_cards: []sd_spi.SdSpi = &dma.region.spi;
+var spi_bounce: [soc.spi_count]Bounce = undefined;
 /// The most devices that the list holds: the virtio disks (MMIO slots and PCI
 /// functions), one for each native SD/MMC host, one card for each SPI master,
 /// and a disk image in RAM.
@@ -146,11 +148,11 @@ pub fn init() bool {
 
     // Pair each SPI master with its card slot. A `for` over the slices is safe
     // even when the tree declares no SPI master.
-    for (soc.spi_controllers, spi_cards) |ctrl, *slot| {
+    for (soc.spi_controllers, spi_cards, 0..) |ctrl, *slot, i| {
         switch (ctrl.ip) {
             .harbor => {
                 slot.* = sd_spi.bind(ctrl.base, ctrl.dma);
-                if (slot.cardPresent()) append(.sd_spi, slot.block(), ctrl.base, infoFromCid(slot.cidInfo()));
+                if (slot.cardPresent()) append(.sd_spi, spi_bounce[i].wrap(slot.block()), ctrl.base, infoFromCid(slot.cidInfo()));
             },
         }
     }

@@ -10,10 +10,12 @@ const block = @import("../block/block.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const console = @import("../console/console.zig");
 const dma = @import("../dma.zig");
+const Bounce = @import("../block/bounce.zig").Bounce;
 
 // One driver instance per native SD/MMC host. init() binds a slot before any
 // accessor reads it. A zero-length array when the platform has no host.
 const devs = &dma.region.sdio;
+var bounce: [soc.sdhci_count]Bounce = undefined;
 
 /// The SD/MMC CID accessor, shared with the SPI card path.
 pub const Cid = conduit.driver.harbor_sdio.HarborSdio.Cid;
@@ -39,7 +41,7 @@ fn nowUs() u64 {
 pub fn device(idx: usize) block.Device {
     var dev = devs[idx].block();
     dev.read_blocks = readReported;
-    return dev;
+    return bounce[idx].wrap(dev);
 }
 
 // The INT_STATUS bits of a Harbor SD host that explain a failed read.

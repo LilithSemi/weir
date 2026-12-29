@@ -12,7 +12,12 @@ pub const Region = struct {
     sdio: [soc.sdhci_count]conduit.driver.harbor_sdio.HarborSdio,
     disks: [blk.max_disks]blk.Disk,
     gpu: conduit.driver.virtio_gpu.Virtio,
+    spi: [soc.spi_count]conduit.driver.sd_spi.SdSpi,
+    bounce: [bounce_size]u8 align(8),
 };
+
+/// The bytes of one SD block transfer through the dma region.
+pub const bounce_size = 4096;
 
 comptime {
     if (@sizeOf(Region) > mem.dma_size) @compileError("the device structs do not fit in the dma region");
