@@ -15,9 +15,13 @@ const enclave = cfg.albion.?;
 var host: asp.Host = undefined; // zippy:ignore unsafe_undefined
 var buf: [asp.buffer_len]u8 = undefined; // zippy:ignore unsafe_undefined
 
+// The guards can block the CLINT on the bus before the check. The time CSR is
+// not a bus access, so the limits use it.
 fn nowUs() u64 {
-    const mtime: *const volatile u64 = @ptrFromInt(cfg.clint_base + 0xbff8);
-    return mtime.* / @max(1, cfg.timebase_hz / 1_000_000);
+    const ticks = asm volatile ("rdtime %[t]"
+        : [t] "=r" (-> u64),
+    );
+    return ticks / @max(1, cfg.timebase_hz / 1_000_000);
 }
 
 fn limit(us: u64) asp.Limit {
