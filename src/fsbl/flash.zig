@@ -11,13 +11,15 @@ const MAGIC: u32 = 0x52494557; // 'WEIR' little-endian
 
 const word = @sizeOf(u64);
 
+const chunk_len = 0x10000; // 64 KiB per block copy
+
 // The pointers are volatile so that each loop stays a loop of word moves. The
 // compiler does not change it into a call to memcpy, which stores bytes.
-fn copyWords(dst: [*]volatile u64, src: [*]const volatile u64, count: usize) void {
+fn copyWords(comptime T: type, dst: [*]volatile T, src: [*]const volatile T, count: usize) void {
     for (0..count) |i| dst[i] = src[i];
 }
 
-fn sameWords(a: [*]const volatile u64, b: [*]const volatile u64, count: usize) bool {
+fn sameWords(comptime T: type, a: [*]const volatile T, b: [*]const volatile T, count: usize) bool {
     for (0..count) |i| {
         if (a[i] != b[i]) return false;
     }
@@ -25,11 +27,29 @@ fn sameWords(a: [*]const volatile u64, b: [*]const volatile u64, count: usize) b
 }
 
 /// Copy one chunk and compare it with its source. Both addresses and the
-/// length are multiples of 8 bytes.
-fn copyChunk(dst: usize, src: usize, len: usize) bool {
-    const count = len / word;
-    copyWords(@ptrFromInt(dst), @ptrFromInt(src), count);
-    return sameWords(@ptrFromInt(dst), @ptrFromInt(src), count);
+/// length are multiples of `@sizeOf(T)`.
+fn copyChunk(comptime T: type, dst: usize, src: usize, len: usize) bool {
+    const count = len / @sizeOf(T);
+    copyWords(T, @ptrFromInt(dst), @ptrFromInt(src), count);
+    return sameWords(T, @ptrFromInt(dst), @ptrFromInt(src), count);
+}
+
+/// Copies `nbytes` in 64 KiB chunks, and copies a chunk again while it does
+/// not compare equal, up to 16 times. Gives the number of chunks that stayed
+/// bad. Both addresses and `nbytes` are multiples of `@sizeOf(T)`.
+pub fn copyVerified(comptime T: type, dst: usize, src: usize, nbytes: usize) u32 {
+    var bad: u32 = 0;
+    var off: usize = 0;
+    while (off < nbytes) {
+        const n = @min(@as(usize, chunk_len), nbytes - off);
+        var tries: usize = 0;
+        const good = while (tries <= 16) : (tries += 1) {
+            if (copyChunk(T, dst + off, src + off, n)) break true;
+        } else false;
+        if (!good) bad += 1;
+        off += n;
+    }
+    return bad;
 }
 
 /// Copy the main firmware image from flash to DRAM and return its length, or
@@ -58,7 +78,6 @@ pub fn loadMain(con: *std.Io.Writer) ?usize {
     con.print("{X}", .{len}) catch {};
     con.writeByte('\n') catch {};
 
-    const CHUNK = 0x10000; // 64 KiB per block copy
     var bad: u32 = 0;
     var off: usize = 0;
     while (off < nbytes) {
@@ -67,14 +86,8 @@ pub fn loadMain(con: *std.Io.Writer) ?usize {
         con.print("{X}", .{off}) catch {};
         con.writeByte('\n') catch {};
 
-        const n = @min(@as(usize, CHUNK), nbytes - off);
-        // Copy the chunk, then compare it. Retry the whole chunk while it
-        // differs, up to the budget, so a marginal DDR word gets rewritten.
-        var tries: usize = 0;
-        const good = while (tries <= 16) : (tries += 1) {
-            if (copyChunk(cfg.dram_base + off, src_base + off, n)) break true;
-        } else false;
-        if (!good) bad += 1;
+        const n = @min(@as(usize, chunk_len), nbytes - off);
+        bad += copyVerified(u64, cfg.dram_base + off, src_base + off, n);
         off += n;
     }
 

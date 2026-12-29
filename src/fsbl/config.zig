@@ -54,6 +54,9 @@ pub const ddr3_status = soc.ddr3_status;
 /// The `river,ctrl-proto` device. Null when the build has none.
 pub const rcp_base = soc.rcp_base;
 
+/// The Albion enclave of the host. Null when the tree has none.
+pub const albion = soc.albion;
+
 /// The CLINT timer gives the FSBL its time base.
 pub const clint_base: usize = soc.clint_base;
 pub const timebase_hz: u64 = soc.timebase_hz;

@@ -8,6 +8,7 @@ const measure = @import("measure.zig");
 const cfg = @import("config.zig");
 const handoff = @import("boot_handoff");
 const rcp = @import("rcp_device");
+const albion = @import("albion.zig");
 
 pub const panic = std.debug.FullPanic(panicHandler);
 
@@ -37,6 +38,11 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
     const rcp_dev = rcpDevice();
     if (rcp_dev) |d| d.setStage(.fsbl);
 
+    if (cfg.albion != null) {
+        albion.loadEnclave(con);
+        albion.waitDram(con);
+    }
+
     const ram_size = ddr.init(con) orelse {
         con.writeAll("[fsbl] FATAL: memory bring-up failed. Halting\n") catch {};
         while (true) asm volatile ("wfi");
@@ -55,6 +61,12 @@ pub fn run(hartid: usize, dtb: usize) noreturn {
     if (cfg.framebuffer) |fb| {
         @memset(@as([*]volatile u64, @ptrFromInt(fb.base))[0 .. fb.size / @sizeOf(u64)], 0);
         con.writeAll("[fsbl] framebuffer: cleared\n") catch {};
+    }
+
+    if (cfg.albion != null) {
+        const manifest = albion.placeMain(con, ram_size);
+        handoff.publish(cfg.dram_base, cfg.dram_size, cfg.hart_count, ram_size, null);
+        albion.startCheck(con, manifest);
     }
 
     const len = flash.loadMain(con) orelse {
