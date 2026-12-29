@@ -18,19 +18,23 @@ The `river-albion` partition holds the enclave firmware. See
 4. The FSBL trains the DRAM.
 5. The FSBL places the signed main Weir and its manifest in the DRAM.
 6. The FSBL asks the enclave to check main Weir. The limit is 1 s.
-7. The enclave resets the harts. The FSBL starts a second time and finds the
-   enclave firmware running. It then reads the result and halts when the check
-   did not pass. The limit for the hart reset is 10 s.
+7. The enclave resets the harts. The limit for the hart reset is 10 s. On a
+   good check the boot ROM starts main Weir. On a failed check the boot ROM
+   starts the FSBL again. The FSBL finds the enclave firmware running, prints
+   the result and halts.
 
 ## Main Weir
 
 Main Weir does these steps early in the boot:
 
-- It prints one result line, for example `albion: verified (0x3A), status 0x1F`.
-  Weir reads the boot status port each time and keeps no copy.
-- It checks a copy of the FSBL handoff record, not the record in the DRAM.
-- It uses the `dma` region of the tree for SD card blocks, so the card does not
-  write to memory outside that region.
+- It prints one result line in this format:
+  `[weir] albion: verified (0x3A), status 0x<status>`. Weir reads the boot
+  status port each time it prints.
+- It checks a copy of the FSBL handoff record. The record in the DRAM is not
+  read again.
+- It uses the dma region of the memory layout (`src/layout.zig`) for the
+  Ethernet, SD, disk and GPU device structs and buffers. These devices write
+  only inside that region.
 - It closes mailbox channel 0 with PMP, so the OS cannot reach the 8 KiB window.
 
 ## Result values
@@ -71,4 +75,9 @@ before. Five arguments with such a tree give `Usage`.
 
 - Fuse commands.
 - Updates of the firmware on Albion boards.
-- DMA protection for the payload stacks, the page pool and the ACPI pool.
+- DMA protection for the page pool and the ACPI pool. The virtio disks write
+  into buffers of the caller, which can be in these pools.
+- Driver control data in the dma region is in DMA reach. This is the `mmio`
+  and `now_us` fields of the conduit `HarborSdio` and the `now_us` field of the
+  virtio drivers. A DMA master can change them, and M-mode Weir then calls
+  through them. A fix needs a change in conduit.

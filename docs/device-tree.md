@@ -57,13 +57,15 @@ take byte accesses.
 ## Flash partitions
 
 The flash node holds a `fixed-partitions` subnode with `partition@NNN` leaves.
-Each leaf has a `reg = <offset size>` and a `label`. Weir reads three by label:
+Each leaf has a `reg = <offset size>` and a `label`. Weir reads these by label:
 
 - `river-fsbl` - the FSBL runs XIP from here. This offset clears the FPGA
   bitstream slot on an FPGA board.
 - `river-firmware` - the main image lives here. Its offset and size set where the
   FSBL looks and how large the image may be.
 - `river-vars` - the EFI variable store lives here. See [uefi.md](uefi.md).
+- `river-albion` - the enclave firmware lives here. Only a tree with a
+  `lilithsemi,albion-mailbox` node uses it. See [albion.md](albion.md).
 
 With no partition map, Weir uses the legacy defaults (the FSBL at the flash base,
 the main image at offset `0x100000`).
