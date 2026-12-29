@@ -17,9 +17,22 @@ pub const Date = Cid.Date;
 // is sound and it removes the per-byte PIO overhead that dominates a slow core.
 const force_pio = false;
 
-/// Bind the SPI master at `base` and run the SD identification sequence. Read
-/// `cardPresent()` on the result to learn whether a card answered. Set `dma` when
-/// the controller has the block DMA engine, so block reads use it over the poll.
-pub fn bind(base: usize, dma: bool) SdSpi {
-    return conduit.driver.sd_spi.bind(conduit.Mmio.direct(base), .{ .dma = dma and !force_pio });
+const divider_reg = 0x18;
+
+/// Bind the SPI master at `base` and run the SD identification sequence in
+/// `slot`. Read `cardPresent()` on the slot to learn whether a card answered.
+/// Set `dma` when the controller has the block DMA engine, so block reads use it
+/// over the poll. conduit's bind() builds the card on the stack, and the
+/// identification does DMA into it, so the card is set up in `slot` instead.
+pub fn bindInto(slot: *SdSpi, base: usize, dma: bool) void {
+    const mmio = conduit.Mmio.direct(base);
+    const opts: conduit.driver.sd_spi.Options = .{ .dma = dma and !force_pio };
+    slot.* = .{ .spi = conduit.driver.harbor_spi.bind(mmio, .{
+        .divider = opts.init_divider,
+        .mode = 0,
+        .dma = opts.dma,
+    }) };
+    if (slot.init() and opts.data_divider != 0) {
+        mmio.write(u32, divider_reg, opts.data_divider);
+    }
 }

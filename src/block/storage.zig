@@ -95,9 +95,9 @@ fn infoFromCid(cid: sd_spi.Cid) Info {
     };
 }
 
-// One SdSpi per SPI master, at a stable module address so each block device's
-// ctx pointer stays valid. Array var-decls are filled before any read. The slice
-// lets the probe loop index a runtime value even when no SPI master exists.
+// One SdSpi per SPI master, in the dma region at a stable address so each block
+// device's ctx pointer stays valid. The slice lets the probe loop index a
+// runtime value even when no SPI master exists.
 const spi_cards: []sd_spi.SdSpi = &dma.region.spi;
 var spi_bounce: [soc.spi_count]Bounce = undefined;
 /// The most devices that the list holds: the virtio disks (MMIO slots and PCI
@@ -151,7 +151,7 @@ pub fn init() bool {
     for (soc.spi_controllers, spi_cards, 0..) |ctrl, *slot, i| {
         switch (ctrl.ip) {
             .harbor => {
-                slot.* = sd_spi.bind(ctrl.base, ctrl.dma);
+                sd_spi.bindInto(slot, ctrl.base, ctrl.dma);
                 if (slot.cardPresent()) append(.sd_spi, spi_bounce[i].wrap(slot.block()), ctrl.base, infoFromCid(slot.cidInfo()));
             },
         }

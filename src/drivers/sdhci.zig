@@ -22,13 +22,26 @@ pub const Cid = conduit.driver.harbor_sdio.HarborSdio.Cid;
 
 /// Bring up host `idx` and initialise the inserted card. Returns true on success.
 pub fn init(idx: usize, host: soc.SdhciController) bool {
-    devs[idx] = conduit.driver.harbor_sdio.bind(conduit.Mmio.direct(host.base), .{
+    const opts: conduit.driver.harbor_sdio.Options = .{
         .freq = host.freq,
         .bus_width = if (host.bus_width == 1) .one else .four,
         .now_us = nowUs,
         .high_speed = host.high_speed,
         .max_hz = host.max_hz,
-    });
+    };
+    // bind() builds the driver on the stack, and init() does DMA into it. The
+    // driver is set up in its dma region slot instead.
+    devs[idx] = .{
+        .mmio = conduit.Mmio.direct(host.base),
+        .clk_freq = opts.freq,
+        .bus_width = opts.bus_width,
+        .data_hz = opts.data_hz,
+        .now_us = opts.now_us,
+        .high_speed = opts.high_speed,
+        .max_hz = opts.max_hz,
+        .busy_timeout_clocks = opts.busy_timeout_clocks,
+    };
+    _ = devs[idx].init();
     return devs[idx].cardPresent();
 }
 

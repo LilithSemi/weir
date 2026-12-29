@@ -747,6 +747,7 @@ pub fn build(b: *std.Build) void {
         "src/albion.zig",
         "src/apps/format.zig",
         "src/arch/riscv/page_walk.zig",
+        "src/block/chunks.zig",
         "src/boot/extlinux.zig",
         "src/boot/key_option.zig",
         "src/release_date.zig",
@@ -796,7 +797,7 @@ pub fn build(b: *std.Build) void {
             }),
         });
         // The Albion values take the manifest size from conduit.
-        if (std.mem.eql(u8, path, "src/albion.zig")) {
+        if (std.mem.eql(u8, path, "src/albion.zig") or std.mem.eql(u8, path, "src/block/chunks.zig")) {
             t.root_module.addImport("conduit", conduit_host);
         }
         // The uSWID test compares its magic with the one in the capsule module.
