@@ -6,6 +6,7 @@ const conduit = @import("conduit");
 const soc = @import("soc");
 const mem = @import("mem.zig");
 const blk = @import("virtio/blk.zig");
+const sd_trace = @import("drivers/sd_trace.zig");
 
 pub const Region = struct {
     eth: conduit.driver.harbor_eth.Buffers,
@@ -13,6 +14,7 @@ pub const Region = struct {
     disks: [blk.max_disks]blk.Disk,
     gpu: conduit.driver.virtio_gpu.Virtio,
     spi: [soc.spi_count]conduit.driver.sd_spi.SdSpi,
+    trace: sd_trace.Buffers,
     bounce: [bounce_size]u8 align(8),
 };
 

@@ -35,6 +35,7 @@ const soc = @import("soc");
 const update_serial = @import("update/serial.zig");
 const update_uart = @import("update/uart.zig");
 const sd_trace = @import("drivers/sd_trace.zig");
+const dma = @import("dma.zig");
 const early_display = @import("display/early.zig");
 const pci = @import("pci/pci.zig");
 const fdt_edit = @import("boot/fdt_edit.zig");
@@ -754,12 +755,12 @@ fn sdTarget(index: u8, lba: u64) ?SdTarget {
 
 fn traceSdWrite(index: u8, lba: u64, data: *const [512]u8, out: []u8) ?usize {
     const target = sdTarget(index, lba) orelse return null;
-    return sd_trace.runWrite(target.base, target.rca, target.card_addr, data, out);
+    return sd_trace.runWrite(&dma.region.trace, target.base, target.rca, target.card_addr, data, out);
 }
 
 fn traceSdRead(index: u8, lba: u64, count: u8, out: []u8) ?usize {
     const target = sdTarget(index, lba) orelse return null;
-    return sd_trace.runRead(target.base, target.rca, target.card_addr, count, out);
+    return sd_trace.runRead(&dma.region.trace, target.base, target.rca, target.card_addr, count, out);
 }
 
 /// Reads the netboot disk image and adds it to the block devices. Gives the

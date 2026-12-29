@@ -304,26 +304,29 @@ pub fn register(base: usize, offset: u8, write: bool, value: u32) u32 {
     return bus.read(offset);
 }
 
-// The DMA engine reads and writes these, so they do not share a cache line
-// with other data.
-var write_block: [512]u8 align(64) = @splat(0);
-var read_block: [512]u8 align(64) = @splat(0);
+/// The buffers that the DMA engine reads and writes. They do not share a cache
+/// line with other data.
+pub const Buffers = struct {
+    write: [512]u8 align(64),
+    read: [512]u8 align(64),
+    blocks: [max_read_blocks * 512]u8 align(64),
+};
 
 /// Writes `data` to one block of the card on the host at `base` and traces
 /// each step. `out` can overlap `data`. It returns the number of bytes
 /// written to `out`, or null when the buffers are above 4 GiB.
-pub fn runWrite(base: usize, rca: u32, card_addr: u32, data: *const [512]u8, out: []u8) ?usize {
-    const write_addr = std.math.cast(u32, @intFromPtr(&write_block)) orelse return null;
-    const read_addr = std.math.cast(u32, @intFromPtr(&read_block)) orelse return null;
-    write_block = data.*;
-    @memset(&read_block, 0);
+pub fn runWrite(buffers: *Buffers, base: usize, rca: u32, card_addr: u32, data: *const [512]u8, out: []u8) ?usize {
+    const write_addr = std.math.cast(u32, @intFromPtr(&buffers.write)) orelse return null;
+    const read_addr = std.math.cast(u32, @intFromPtr(&buffers.read)) orelse return null;
+    buffers.write = data.*;
+    @memset(&buffers.read, 0);
     syncMemory();
 
     var tracer: Tracer(Mmio) = .{ .bus = .{ .base = base }, .out = out };
     const len = tracer.runWrite(.{ .rca = rca, .card_addr = card_addr, .write_addr = write_addr, .read_addr = read_addr });
 
     syncMemory();
-    const differ = std.mem.indexOfDiff(u8, &write_block, &read_block);
+    const differ = std.mem.indexOfDiff(u8, &buffers.write, &buffers.read);
     if (len + record_len > out.len) return len;
     const at = out[len..][0..record_len];
     @memset(at, 0);
@@ -333,15 +336,13 @@ pub fn runWrite(base: usize, rca: u32, card_addr: u32, data: *const [512]u8, out
     return len + record_len;
 }
 
-var read_blocks: [max_read_blocks * 512]u8 align(64) = @splat(0);
-
 /// Reads `count` blocks from the card on the host at `base` and traces each
 /// step. `count` is at most max_read_blocks. It returns the number of bytes
 /// written to `out`, or null when the buffer is above 4 GiB.
-pub fn runRead(base: usize, rca: u32, card_addr: u32, count: u8, out: []u8) ?usize {
+pub fn runRead(buffers: *Buffers, base: usize, rca: u32, card_addr: u32, count: u8, out: []u8) ?usize {
     std.debug.assert(count <= max_read_blocks);
-    const read_addr = std.math.cast(u32, @intFromPtr(&read_blocks)) orelse return null;
-    @memset(&read_blocks, 0);
+    const read_addr = std.math.cast(u32, @intFromPtr(&buffers.blocks)) orelse return null;
+    @memset(&buffers.blocks, 0);
     syncMemory();
 
     var tracer: Tracer(Mmio) = .{ .bus = .{ .base = base }, .out = out };
@@ -353,7 +354,7 @@ pub fn runRead(base: usize, rca: u32, card_addr: u32, count: u8, out: []u8) ?usi
     @memset(at, 0);
     at[0] = data_opcode;
     std.mem.writeInt(u16, at[2..4], count, .little);
-    std.mem.writeInt(u32, at[8..12], std.hash.Crc32.hash(read_blocks[0 .. @as(usize, count) * 512]), .little);
+    std.mem.writeInt(u32, at[8..12], std.hash.Crc32.hash(buffers.blocks[0 .. @as(usize, count) * 512]), .little);
     return len + record_len;
 }
 

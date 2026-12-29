@@ -64,6 +64,11 @@ pub const timebase_hz: u64 = soc.timebase_hz;
 /// The FSBL keeps its state in on-chip SRAM, not DRAM.
 pub const sram_present = soc.sram_present;
 
+comptime {
+    if (albion != null and !sram_present)
+        @compileError("an Albion tree needs an mmio-sram node for the boot loader state");
+}
+
 /// Memory-mapped (XIP) base of the SPI flash holding the main image.
 pub const flash_base: usize = soc.flash_base;
 
