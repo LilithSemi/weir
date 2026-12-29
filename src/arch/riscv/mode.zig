@@ -7,6 +7,7 @@ const console = @import("../../console/console.zig");
 const mem = @import("../../mem.zig");
 const mailbox = @import("../../mailbox/mailbox.zig");
 const soc = @import("soc");
+const albion = @import("albion");
 const std = @import("std");
 const image_ctx = @import("../../uefi/image_ctx.zig");
 
@@ -252,12 +253,19 @@ inline fn csrImplemented(comptime name: []const u8) bool {
 /// Drop to S-mode at `entry`, passing `hartid`/`dtb` in a0/a1 per the SBI
 /// boot convention. Does not return.
 pub fn enterSupervisor(entry: usize, hartid: usize, dtb: usize) noreturn {
-    // Grant S/U-mode access to all physical memory via PMP entry 0 (TOR, RWX).
-    // Without this, S-mode would fault on every access. A PMP-less core grants
-    // full access by default and traps the csrw as illegal, so probe first.
+    // PMP entry 0 grants S/U-mode access to all memory. With an Albion
+    // enclave, entry 0 takes channel 0 of its mailbox away first, so only
+    // M-mode can use it. A PMP-less core traps the csrw, so probe first.
     if (csrImplemented("pmpaddr0")) {
-        csr.write("pmpaddr0", 0x3fffffffffffffff);
-        csr.write("pmpcfg0", 0x0f);
+        if (soc.albion) |a| {
+            const pmp = albion.pmpClose(a.mailbox);
+            csr.write("pmpaddr0", pmp.addr0);
+            csr.write("pmpaddr1", pmp.addr1);
+            csr.write("pmpcfg0", pmp.cfg0);
+        } else {
+            csr.write("pmpaddr0", 0x3fffffffffffffff);
+            csr.write("pmpcfg0", 0x0f);
+        }
     }
 
     // Delegate illegal-instruction (bit 2) to S-mode only when the core has the

@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const console = @import("console/console.zig");
+const albion_status = @import("albion_status.zig");
 const config = @import("config.zig");
 const acpi = @import("acpi/acpi.zig");
 const acpi_qemu = @import("acpi/qemu.zig");
@@ -95,6 +96,7 @@ pub fn boot(hartid: usize, dtb: usize) void {
         "[fdt] using the build-embedded device tree\n",
     ) catch {};
     platform.report();
+    albion_status.report();
     aia.init();
     if (boot_handoff.take(mem.ram_base, soc.ram_size, soc.hart_count)) |reason| if (reason != .no_record)
         console.out.print("[plat] the fsbl record has a bad field ({s}). Weir does not use it\n", .{@tagName(reason)}) catch {};
