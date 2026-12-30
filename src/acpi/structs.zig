@@ -171,7 +171,7 @@ pub const MadtRintc = extern struct {
     hart_id: u64 align(1),
     uid: u32 align(1),
     ext_intc_id: u32 align(1),
-    /// Zero: a PLIC system has no IMSIC.
+    /// The supervisor interrupt file of the hart. Zero on a PLIC system.
     imsic_base: u64 align(1) = 0,
     imsic_size: u32 align(1) = 0,
 };
@@ -194,6 +194,41 @@ pub const MadtPlic = extern struct {
     gsi_base: u32 align(1),
 };
 
+/// MADT RISC-V Incoming MSI Controller structure (type 0x19).
+pub const MadtImsic = extern struct {
+    pub const type_id: u8 = 0x19;
+
+    type: u8 = type_id,
+    length: u8 = @sizeOf(MadtImsic),
+    version: u8 = 1,
+    reserved: u8 = 0,
+    flags: u32 align(1) = 0,
+    num_ids: u16 align(1),
+    num_guest_ids: u16 align(1),
+    guest_index_bits: u8,
+    hart_index_bits: u8,
+    group_index_bits: u8 = 0,
+    group_index_shift: u8,
+};
+
+/// MADT RISC-V Advanced Platform-Level Interrupt Controller structure (type 0x1A).
+pub const MadtAplic = extern struct {
+    pub const type_id: u8 = 0x1a;
+
+    type: u8 = type_id,
+    length: u8 = @sizeOf(MadtAplic),
+    version: u8 = 1,
+    id: u8,
+    flags: u32 align(1) = 0,
+    hw_id: [8]u8,
+    /// Zero: an APLIC in MSI mode has no interrupt delivery controls.
+    num_idcs: u16 align(1) = 0,
+    num_sources: u16 align(1),
+    gsi_base: u32 align(1),
+    base: u64 align(1),
+    size: u32 align(1),
+};
+
 fn checkLayout(comptime T: type, comptime size: usize) void {
     if (@sizeOf(T) != size or @alignOf(T) != 1) {
         @compileError(@typeName(T) ++ " does not match its ACPI layout");
@@ -214,6 +249,8 @@ comptime {
     checkLayout(RhctHartInfo, 20);
     checkLayout(MadtRintc, 36);
     checkLayout(MadtPlic, 36);
+    checkLayout(MadtImsic, 16);
+    checkLayout(MadtAplic, 36);
 }
 
 test "the MCFG body is 24 bytes with the ECAM base at offset 8" {
@@ -227,4 +264,12 @@ test "the PPTT fields sit at the offsets of the ACPI 6.5 layout" {
     try std.testing.expectEqual(20, @offsetOf(PpttCache, "ways"));
     try std.testing.expectEqual(22, @offsetOf(PpttCache, "line_size"));
     try std.testing.expectEqual(24, @offsetOf(PpttCache, "id"));
+}
+
+test "the MADT IMSIC and APLIC fields sit at the offsets of the ACPI 6.6 layout" {
+    try std.testing.expectEqual(8, @offsetOf(MadtImsic, "num_ids"));
+    try std.testing.expectEqual(15, @offsetOf(MadtImsic, "group_index_shift"));
+    try std.testing.expectEqual(8, @offsetOf(MadtAplic, "hw_id"));
+    try std.testing.expectEqual(18, @offsetOf(MadtAplic, "num_sources"));
+    try std.testing.expectEqual(24, @offsetOf(MadtAplic, "base"));
 }

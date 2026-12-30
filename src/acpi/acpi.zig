@@ -77,18 +77,20 @@ const rhct_uids: [soc.hart_count]u32 = blk: {
 
 const cppc_values = cppc.fromClock(if (board.info.cpu) |c| c.clock_hz else 0, soc.timebase_hz);
 
-var madt_buf: [madt.bodyLen(soc.hart_count)]u8 = undefined;
+const madt_controller: madt.Controller = .{ .plic = .{
+    .id = plic_id,
+    .hw_id = plic_hw_id,
+    .num_irqs = @intCast(soc.plic_ndev),
+    .max_priority = plic_max_priority,
+    .size = @intCast(soc.plic_size),
+    .base = soc.plic_base,
+    .gsi_base = plic_gsi_base,
+} };
+
+var madt_buf: [madt.bodyLen(soc.hart_count, madt_controller)]u8 = undefined;
 
 fn madtBody() []const u8 {
-    return madt.build(&madt_buf, &madt_harts, .{
-        .id = plic_id,
-        .hw_id = plic_hw_id,
-        .num_irqs = @intCast(soc.plic_ndev),
-        .max_priority = plic_max_priority,
-        .size = @intCast(soc.plic_size),
-        .base = soc.plic_base,
-        .gsi_base = plic_gsi_base,
-    });
+    return madt.build(&madt_buf, &madt_harts, madt_controller);
 }
 
 // Backing storage for the translated device list, filled from soc.devices and
