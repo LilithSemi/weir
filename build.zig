@@ -1287,6 +1287,8 @@ pub fn build(b: *std.Build) void {
 
         if (app_count > 0) {
             mirageImage(b, ctx, "minimal", minimal_dtb, apps_image, .{});
+            mirageImage(b, ctx, "minimal_return", minimal_dtb, return_apps, .{});
+            mirageImage(b, ctx, "minimal_apps", minimal_dtb, apps_apps, .{});
             mirageTests(b, ctx, "minimal");
         }
     }

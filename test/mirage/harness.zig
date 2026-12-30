@@ -18,6 +18,8 @@ pub const Session = struct {
     /// The console offset after the last match.
     seen: usize = 0,
     budget: u64 = default_budget,
+    /// Text that must not come before the next match.
+    forbidden: ?[]const u8 = null,
     /// The machine keeps pointers into the tree, so it lives as long as the machine.
     blob: []u8,
 
@@ -32,10 +34,7 @@ pub const Session = struct {
     pub fn expect(s: *Session, text: []const u8) !void {
         var ran: u64 = 0;
         while (true) : (ran += slice) {
-            if (s.find(text)) |end| {
-                s.seen = end;
-                return;
-            }
+            if (try s.matched(text)) return;
             if (ran >= s.budget) break;
             const reason = s.machine.go(slice, null) catch |err| switch (err) {
                 error.ExitsExhausted => continue,
@@ -44,15 +43,107 @@ pub const Session = struct {
                     return err;
                 },
             };
-            if (s.find(text)) |end| {
-                s.seen = end;
-                return;
-            }
+            if (try s.matched(text)) return;
             s.report(@tagName(reason), text);
             return error.TestUnexpectedResult;
         }
         s.report("timeout waiting for", text);
         return error.TestUnexpectedResult;
+    }
+
+    /// Types `text` and a carriage return.
+    pub fn send(s: *Session, text: []const u8) !void {
+        try s.typeIn(text);
+        try s.typeIn("\r");
+    }
+
+    /// Types the bytes of `hex`, such as "1b" for ESC or "03" for Ctrl-C.
+    pub fn bytes(s: *Session, comptime hex: []const u8) !void {
+        const raw = comptime decode(hex);
+        try s.typeIn(&raw);
+    }
+
+    /// Types the bytes of `hex` again after each slice until `text` comes.
+    pub fn sendUntil(s: *Session, comptime hex: []const u8, text: []const u8) !void {
+        const raw = comptime decode(hex);
+        var ran: u64 = 0;
+        while (ran < s.budget) : (ran += slice) {
+            if (try s.matched(text)) return;
+            try s.typeIn(&raw);
+            _ = s.machine.go(slice, null) catch |err| switch (err) {
+                error.ExitsExhausted => continue,
+                else => {
+                    s.report(@errorName(err), text);
+                    return err;
+                },
+            };
+        }
+        if (try s.matched(text)) return;
+        s.report("timeout waiting for", text);
+        return error.TestUnexpectedResult;
+    }
+
+    /// Makes the next match fail when `text` comes before it.
+    pub fn absent(s: *Session, text: []const u8) void {
+        s.forbidden = text;
+    }
+
+    /// Runs until the machine stops by itself.
+    pub fn exited(s: *Session) !void {
+        var ran: u64 = 0;
+        while (ran < s.budget) : (ran += slice) {
+            const reason = s.machine.go(slice, null) catch |err| switch (err) {
+                error.ExitsExhausted => continue,
+                else => {
+                    s.report(@errorName(err), "the machine to stop");
+                    return err;
+                },
+            };
+            if (reason == .shutdown) return;
+            s.report(@tagName(reason), "the machine to stop");
+            return error.TestUnexpectedResult;
+        }
+        s.report("timeout waiting for", "the machine to stop");
+        return error.TestUnexpectedResult;
+    }
+
+    /// Tells if `text` is on the console, and moves past it when it is.
+    fn matched(s: *Session, text: []const u8) !bool {
+        const end = s.find(text) orelse return false;
+        if (s.forbidden) |bad| {
+            s.forbidden = null;
+            const before = s.out.written()[0 .. end - text.len];
+            if (std.mem.indexOfPos(u8, before, s.seen, bad) != null) {
+                s.report("forbidden text came before", bad);
+                return error.TestUnexpectedResult;
+            }
+        }
+        s.seen = end;
+        return true;
+    }
+
+    /// Hands the bytes to the UART, and runs the guest while its input is full.
+    fn typeIn(s: *Session, raw: []const u8) !void {
+        var rest = raw;
+        var ran: u64 = 0;
+        while (rest.len > 0) : (ran += slice) {
+            const took = s.machine.uart.hears(rest);
+            rest = rest[took..];
+            if (rest.len == 0) return;
+            if (ran >= s.budget) {
+                s.report("timeout typing", raw);
+                return error.TestUnexpectedResult;
+            }
+            const reason = s.machine.go(slice, null) catch |err| switch (err) {
+                error.ExitsExhausted => continue,
+                else => {
+                    s.report(@errorName(err), raw);
+                    return err;
+                },
+            };
+            s.report(@tagName(reason), raw);
+            return error.TestUnexpectedResult;
+        }
     }
 
     fn find(s: *Session, text: []const u8) ?usize {
@@ -70,6 +161,12 @@ pub const Session = struct {
         });
     }
 };
+
+fn decode(comptime hex: []const u8) [hex.len / 2]u8 {
+    var out: [hex.len / 2]u8 = undefined;
+    _ = std.fmt.hexToBytes(&out, hex) catch @compileError("bad hex: " ++ hex);
+    return out;
+}
 
 fn read(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, gpa, file_limit);
