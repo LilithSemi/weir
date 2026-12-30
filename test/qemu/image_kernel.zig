@@ -88,11 +88,43 @@ fn report(tree: *const dtree.Reader, what: []const u8, base: u64, size: u64, no_
     print("image: reserved {s} {s}\n", .{ what, if (reserved(tree, base, size, no_map)) "ok" else "missing" });
 }
 
+/// The cell counts of /reserved-memory. A missing count comes from the root.
+const Cells = struct {
+    root_address: u32 = 2,
+    root_size: u32 = 1,
+    own_address: ?u32 = null,
+    own_size: ?u32 = null,
+
+    fn read(c: *Cells, p: dtree.Reader.Node.Prop) void {
+        if (p.value.len != 4) return;
+        const value = std.mem.readInt(u32, p.value[0..4], .big);
+        if (p.depth == 1 and std.mem.eql(u8, p.name, "#address-cells")) c.root_address = value;
+        if (p.depth == 1 and std.mem.eql(u8, p.name, "#size-cells")) c.root_size = value;
+        if (p.depth == 2 and std.mem.eql(u8, p.name, "#address-cells")) c.own_address = value;
+        if (p.depth == 2 and std.mem.eql(u8, p.name, "#size-cells")) c.own_size = value;
+    }
+
+    /// The base and the size of a `reg` of one entry, or null when it has another length.
+    fn decode(c: Cells, reg: []const u8) ?struct { base: u64, size: u64 } {
+        const a = c.own_address orelse c.root_address;
+        const s = c.own_size orelse c.root_size;
+        if (a < 1 or a > 2 or s < 1 or s > 2 or reg.len != (a + s) * 4) return null;
+        return .{ .base = number(reg[0 .. a * 4]), .size = number(reg[a * 4 ..]) };
+    }
+
+    fn number(bytes: []const u8) u64 {
+        var v: u64 = 0;
+        for (bytes) |b| v = (v << 8) | b;
+        return v;
+    }
+};
+
 /// True when a /reserved-memory child covers [base, base + size) and has
-/// `no-map` exactly when `want_no_map` is true. QEMU virt has two address
-/// cells and two size cells.
+/// `no-map` exactly when `want_no_map` is true. The `reg` uses the cell
+/// counts of /reserved-memory, or of the root when it has none.
 fn reserved(tree: *const dtree.Reader, base: u64, size: u64, want_no_map: bool) bool {
     var it = tree.nodeIterator();
+    var cells: Cells = .{};
     var in_reserved = false;
     var reg: ?[]const u8 = null;
     var no_map = false;
@@ -105,16 +137,16 @@ fn reserved(tree: *const dtree.Reader, base: u64, size: u64, want_no_map: bool) 
                     no_map = false;
                 }
             },
-            .prop => |p| if (in_reserved and p.depth == 3) {
-                if (std.mem.eql(u8, p.name, "reg")) reg = p.value;
-                if (std.mem.eql(u8, p.name, "no-map")) no_map = true;
+            .prop => |p| {
+                if (p.depth == 1 or (in_reserved and p.depth == 2)) cells.read(p);
+                if (in_reserved and p.depth == 3) {
+                    if (std.mem.eql(u8, p.name, "reg")) reg = p.value;
+                    if (std.mem.eql(u8, p.name, "no-map")) no_map = true;
+                }
             },
             .end => |e| if (in_reserved and e.depth == 2 and no_map == want_no_map) {
-                const r = reg orelse continue;
-                if (r.len != 16) continue;
-                const r_base = std.mem.readInt(u64, r[0..8], .big);
-                const r_size = std.mem.readInt(u64, r[8..16], .big);
-                if (r_base <= base and base + size <= r_base + r_size) return true;
+                const r = cells.decode(reg orelse continue) orelse continue;
+                if (r.base <= base and base + size <= r.base + r.size) return true;
             },
         }
     }
@@ -125,6 +157,7 @@ fn reserved(tree: *const dtree.Reader, base: u64, size: u64, want_no_map: bool) 
 /// and holds at least the 1280x800 framebuffer of the QEMU virtio-gpu.
 fn framebufferReserved(tree: *const dtree.Reader) bool {
     var it = tree.nodeIterator();
+    var cells: Cells = .{};
     var in_reserved = false;
     var is_framebuffer = false;
     var reg: ?[]const u8 = null;
@@ -139,14 +172,16 @@ fn framebufferReserved(tree: *const dtree.Reader) bool {
                     no_map = false;
                 }
             },
-            .prop => |p| if (in_reserved and p.depth == 3) {
-                if (std.mem.eql(u8, p.name, "reg")) reg = p.value;
-                if (std.mem.eql(u8, p.name, "no-map")) no_map = true;
+            .prop => |p| {
+                if (p.depth == 1 or (in_reserved and p.depth == 2)) cells.read(p);
+                if (in_reserved and p.depth == 3) {
+                    if (std.mem.eql(u8, p.name, "reg")) reg = p.value;
+                    if (std.mem.eql(u8, p.name, "no-map")) no_map = true;
+                }
             },
             .end => |e| if (in_reserved and e.depth == 2 and is_framebuffer and no_map) {
-                const r = reg orelse continue;
-                if (r.len != 16) continue;
-                if (std.mem.readInt(u64, r[8..16], .big) >= 1280 * 800 * 4) return true;
+                const r = cells.decode(reg orelse continue) orelse continue;
+                if (r.size >= 1280 * 800 * 4) return true;
             },
         }
     }

@@ -22,11 +22,14 @@ pub const Session = struct {
     forbidden: ?[]const u8 = null,
     /// The machine keeps pointers into the tree, so it lives as long as the machine.
     blob: []u8,
+    /// The card, padded so the machine uses it where it is and never frees it.
+    card: ?[]u8 = null,
 
     pub fn deinit(s: *Session) void {
         s.machine.destroy();
         s.out.deinit();
         s.gpa.free(s.blob);
+        if (s.card) |c| s.gpa.free(c);
         s.gpa.destroy(s);
     }
 
@@ -107,6 +110,16 @@ pub const Session = struct {
         return error.TestUnexpectedResult;
     }
 
+    /// Turns the machine off and on. The flash and the card keep what the
+    /// guest wrote.
+    pub fn restart(s: *Session) !void {
+        const flash = try s.gpa.dupe(u8, s.machine.flash_bytes);
+        defer s.gpa.free(flash);
+        const next = try Machine.create(s.gpa, s.blob, .{ .image = flash, .card = s.card }, &s.out.writer);
+        s.machine.destroy();
+        s.machine = next;
+    }
+
     /// Tells if `text` is on the console, and moves past it when it is.
     fn matched(s: *Session, text: []const u8) !bool {
         const end = s.find(text) orelse return false;
@@ -172,6 +185,16 @@ fn read(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, gpa, file_limit);
 }
 
+/// Reads a card image and pads it to a whole number of card units.
+fn readCard(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
+    const file = try read(gpa, path);
+    defer gpa.free(file);
+    const card = try gpa.alloc(u8, std.mem.alignForward(usize, file.len, Machine.card_unit));
+    @memcpy(card[0..file.len], file);
+    @memset(card[file.len..], 0);
+    return card;
+}
+
 /// Boots the tree, FSBL and firmware that the build gave as `image`, with the
 /// disk `disk` in the card slot.
 pub fn boot(comptime image: []const u8, comptime disk: ?[]const u8) !*Session {
@@ -182,14 +205,14 @@ pub fn boot(comptime image: []const u8, comptime disk: ?[]const u8) !*Session {
     defer gpa.free(fsbl);
     const firmware = try read(gpa, @field(paths, image ++ "_firmware"));
     defer gpa.free(firmware);
-    const card = if (disk) |d| try read(gpa, @field(paths, d ++ "_disk")) else null;
-    defer if (card) |c| gpa.free(c);
+    const card: ?[]u8 = if (disk) |d| try readCard(gpa, @field(paths, d ++ "_disk")) else null;
+    errdefer if (card) |c| gpa.free(c);
 
     const s = try gpa.create(Session);
     errdefer gpa.destroy(s);
-    s.* = .{ .gpa = gpa, .machine = undefined, .out = .init(gpa), .blob = blob };
+    s.* = .{ .gpa = gpa, .machine = undefined, .out = .init(gpa), .blob = blob, .card = card };
     errdefer s.out.deinit();
-    // The machine copies the media, so the files may go when it is made.
+    // The machine copies the flash files, so they may go when it is made.
     s.machine = try Machine.create(gpa, blob, .{
         .fsbl = fsbl,
         .firmware = firmware,

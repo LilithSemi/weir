@@ -1270,6 +1270,20 @@ pub fn build(b: *std.Build) void {
         const reset_dtb = compile_reset.addOutputFileArg("reset.dtb");
         compile_reset.addFileArg(b.path("test/mirage/reset.dts"));
 
+        const compile_storage = b.addSystemCommand(&.{ dtc, "-I", "dts", "-O", "dtb", "-o" });
+        const storage_dtb = compile_storage.addOutputFileArg("storage.dtb");
+        compile_storage.addFileArg(b.path("test/mirage/storage.dts"));
+
+        if (app_count > 0 and disk_tools) {
+            mirageImage(b, ctx, "storage", storage_dtb, apps_image, .{});
+            mirageImage(b, ctx, "storage_vars", storage_dtb, vars_apps, .{});
+            mirageDisk(ctx, "fat", fat_img);
+            mirageDisk(ctx, "gpt", gpt_img);
+            mirageDisk(ctx, "image_esp", image_esp_img);
+            mirageDisk(ctx, "image_efi", image_efi_img);
+            mirageTests(b, ctx, "storage");
+        }
+
         if (app_count > 0) {
             mirageImage(b, ctx, "minimal", minimal_dtb, apps_image, .{});
             mirageImage(b, ctx, "minimal_return", minimal_dtb, return_apps, .{});
