@@ -24,6 +24,10 @@
             .url = "git+https://git.lilithsemi.com/LilithSemi/mirage#0be843151426676ed8736dd696cda30e0ded79b2",
             .hash = "mirage-0.1.0-ORLT6Gq-JwCOuy50sSVq4DG558u348klaEyrPNTVZ0oA",
         },
+        .tenstorrent = .{
+            .url = "git+https://git.lilithsemi.com/LilithSemi/tenstorrent.zig#a489b40ef3a91495551b096aa855aba4ce06b197",
+            .hash = "tenstorrent-0.1.0-AGBLbG2GAwBHF-L-riTD4uU6bqsiRxdxMBwlGNwyTkF3",
+        },
     },
     .paths = .{""},
 }
