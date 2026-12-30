@@ -1266,11 +1266,17 @@ pub fn build(b: *std.Build) void {
         const minimal_dtb = compile.addOutputFileArg("minimal.dtb");
         compile.addFileArg(b.path("test/mirage/minimal.dts"));
 
+        const compile_reset = b.addSystemCommand(&.{ dtc, "-I", "dts", "-O", "dtb", "-o" });
+        const reset_dtb = compile_reset.addOutputFileArg("reset.dtb");
+        compile_reset.addFileArg(b.path("test/mirage/reset.dts"));
+
         if (app_count > 0) {
             mirageImage(b, ctx, "minimal", minimal_dtb, apps_image, .{});
             mirageImage(b, ctx, "minimal_return", minimal_dtb, return_apps, .{});
             mirageImage(b, ctx, "minimal_apps", minimal_dtb, apps_apps, .{});
             mirageTests(b, ctx, "minimal");
+            mirageImage(b, ctx, "reset", reset_dtb, apps_image, .{});
+            mirageTests(b, ctx, "reset");
         }
     }
 
