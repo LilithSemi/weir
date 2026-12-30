@@ -9,6 +9,7 @@ const mode = @import("arch/riscv/mode.zig");
 const hsm = @import("sbi/hsm.zig");
 const mem = @import("mem.zig");
 const pci = @import("pci/pci.zig");
+const mailbox = @import("mailbox/mailbox.zig");
 
 const BOOT_HART = 0;
 
@@ -50,6 +51,11 @@ export fn _start() linksection(".text.boot") callconv(.naked) noreturn {
 }
 
 export fn weirBoot(hartid: usize, dtb: usize) callconv(.c) noreturn {
+    // A hart that finds no mailbox from the host goes back to the loader.
+    if (mailbox.enabled) {
+        mailbox.check();
+        mailbox.enter(hartid);
+    }
     if (hartid == BOOT_HART) {
         const start = @intFromPtr(&__bss_start);
         const end = @intFromPtr(&__bss_end);

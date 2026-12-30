@@ -585,6 +585,11 @@ pub fn build(b: *std.Build) void {
 
     mod.addImport("soc", soc_mod);
     mod.addImport("conduit", conduit_mod);
+    const tenstorrent_dep = b.dependency("tenstorrent", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    mod.addImport("tenstorrent-mailbox", tenstorrent_dep.module("tenstorrent-mailbox"));
     if (dtb_path) |p| mod.addAnonymousImport("weir_dtb", .{ .root_source_file = p });
     if (aml_path) |p| mod.addAnonymousImport("weir_aml", .{ .root_source_file = p });
     // cwd_relative so an absolute path (e.g. a Nix store EFI binary) also works.
@@ -871,6 +876,18 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "dtree", .module = dtree_host }},
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fdt_bases_test_mod })).step);
+
+    // The mailbox rules, on a mailbox in plain memory.
+    const mailbox_box_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/mailbox/box.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    mailbox_box_test_mod.addImport("tenstorrent-mailbox", b.dependency("tenstorrent", .{
+        .target = b.graph.host,
+        .optimize = optimize,
+    }).module("tenstorrent-mailbox"));
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mailbox_box_test_mod })).step);
 
     // src/aia_dt.zig reads the AIA nodes from a tree and builds its test trees with dtree.Builder.
     const aia_dt_test_mod = b.createModule(.{

@@ -1174,18 +1174,27 @@ pub const Mailbox = struct { base: usize, loader: usize };
 
 const mailbox_id = "tenstorrent,blackhole-mailbox";
 
-fn mailboxFrom(dtb: []const u8) error{NoLoader}!?Mailbox {
+const MailboxNode = struct { base: usize, loader: ?usize };
+
+/// A node with no loader gives a null `loader`. An error value would put its
+/// name in the firmware.
+fn mailboxFrom(dtb: []const u8) ?MailboxNode {
     const r = dt_reg.first(dtb, mailbox_id) orelse return null;
-    const high = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 0) orelse return error.NoLoader;
-    const low = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 1) orelse return error.NoLoader;
-    return .{ .base = @intCast(r.base), .loader = @intCast(@as(u64, high) << 32 | low) };
+    const base: usize = @intCast(r.base);
+    const high = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 0) orelse return .{ .base = base, .loader = null };
+    const low = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 1) orelse return .{ .base = base, .loader = null };
+    return .{ .base = base, .loader = @intCast(@as(u64, high) << 32 | low) };
 }
 
 /// Null when the tree has no mailbox node.
 pub const mailbox: ?Mailbox = if (has_dt) blk: {
     @setEvalBranchQuota(8_000_000);
-    break :blk mailboxFrom(@embedFile("soc_dtb")) catch
-        @compileError("the " ++ mailbox_id ++ " node has no tenstorrent,loader of two cells");
+    const node = mailboxFrom(@embedFile("soc_dtb")) orelse break :blk null;
+    break :blk .{
+        .base = node.base,
+        .loader = node.loader orelse
+            @compileError("the " ++ mailbox_id ++ " node has no tenstorrent,loader of two cells"),
+    };
 } else null;
 
 /// The tree has a 16550 UART. False when no tree is embedded.
@@ -1269,19 +1278,19 @@ fn mailboxTree(gpa: std.mem.Allocator, loader: bool) ![]u8 {
 test "the mailbox node gives the mailbox base and the loader" {
     const dtb = try mailboxTree(std.testing.allocator, true);
     defer std.testing.allocator.free(dtb);
-    try std.testing.expectEqual(@as(?Mailbox, .{ .base = 0x3f10_0000, .loader = 0x4000_3f00_0000 }), try mailboxFrom(dtb));
+    try std.testing.expectEqual(@as(?MailboxNode, .{ .base = 0x3f10_0000, .loader = 0x4000_3f00_0000 }), mailboxFrom(dtb));
 }
 
-test "a mailbox node with no loader is an error" {
+test "a mailbox node with no loader has a null loader" {
     const dtb = try mailboxTree(std.testing.allocator, false);
     defer std.testing.allocator.free(dtb);
-    try std.testing.expectError(error.NoLoader, mailboxFrom(dtb));
+    try std.testing.expectEqual(@as(?usize, null), mailboxFrom(dtb).?.loader);
 }
 
 test "a tree with no mailbox node has no mailbox" {
     const dtb = try cacheTree(std.testing.allocator, 16384, true);
     defer std.testing.allocator.free(dtb);
-    try std.testing.expectEqual(@as(?Mailbox, null), try mailboxFrom(dtb));
+    try std.testing.expectEqual(@as(?MailboxNode, null), mailboxFrom(dtb));
 }
 
 test "the loader of the mailbox is in a reserved range" {
