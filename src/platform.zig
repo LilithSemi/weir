@@ -26,6 +26,7 @@ pub fn report() void {
         "[plat] WARNING: no timebase-frequency in the platform description. " ++
             "Using the QEMU virt rate, which is wrong on real hardware.\n",
     ) catch {};
+    if (console.on_mailbox) console.out.print("[plat] no uart, the console is on the host mailbox @ {x}\n", .{soc.mailbox.?.base}) catch {};
 }
 
 pub fn uartBase() usize {

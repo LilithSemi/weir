@@ -1,7 +1,7 @@
 # The ACPI tables of an AIA machine with two harts. The MADT has the S-level
 # IMSIC and APLIC and no PLIC. The DSDT has only the S-level APLIC.
 timeout 60
-expect [acpi] MADT: 2 hart(s), IMSIC @ 28000000, APLIC @ d000000, 96 sources, GSI base 0
+expect 2 hart(s), IMSIC @ 28000000, APLIC @ d000000, 96 sources, GSI base 0
 expect acpi: rintc hart 0 imsic 28000000 size 1000
 expect acpi: rintc hart 1 imsic 28001000 size 1000
 expect acpi: imsic ids 255 guest ids 255 guest bits 0 hart bits 1 group bits 0 shift 24

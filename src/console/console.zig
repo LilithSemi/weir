@@ -1,4 +1,5 @@
-//! Global firmware console over the platform UART.
+//! Global firmware console over the platform UART, or over the rings of the
+//! host mailbox on a tile with no UART.
 //!
 //! The console binds conduit's ns16550a driver and exposes conduit `std.Io`
 //! streams over it, like EDK II's ConOut, StdErr, and ConIn: `out` for normal
@@ -12,6 +13,44 @@
 const std = @import("std");
 const conduit = @import("conduit");
 const soc = @import("soc");
+const mailbox = @import("../mailbox/mailbox.zig");
+
+/// The console is on the rings of the host mailbox: the tree has a mailbox
+/// node and no UART.
+pub const on_mailbox = mailbox.enabled and !soc.uart_present;
+
+// The rings as a conduit Serial. A write waits while the output ring is full.
+const mailbox_serial: conduit.device.Serial = .{
+    .ctx = null,
+    .write_fn = mailboxWrite,
+    .read_fn = mailboxRead,
+    .tx_ready_fn = mailboxTxReady,
+    .rx_ready_fn = mailboxRxReady,
+};
+
+// LF goes out as CRLF, as the UART driver sends it.
+fn mailboxWrite(_: ?*anyopaque, bytes: []const u8) void {
+    for (bytes) |c| {
+        if (c == '\n') mailbox.putByte('\r');
+        mailbox.putByte(c);
+    }
+}
+
+fn mailboxRead(_: ?*anyopaque, buf: []u8) usize {
+    var count: usize = 0;
+    while (count < buf.len) : (count += 1) {
+        buf[count] = mailbox.getByte() orelse break;
+    }
+    return count;
+}
+
+fn mailboxTxReady(_: ?*anyopaque) bool {
+    return mailbox.outputRoom() > 0;
+}
+
+fn mailboxRxReady(_: ?*anyopaque) bool {
+    return mailbox.inputReady();
+}
 
 // The console UART and a conduit std.Io stream for each direction. init() fills
 // them before any use, so `undefined` never reaches a read.
@@ -42,6 +81,12 @@ const default_divisor: u16 = soc.uartDivisor(115200) orelse
     @compileError("the UART clock is too low for 115200 baud");
 
 pub fn init() void {
+    if (on_mailbox) {
+        ws_out = mailbox_serial.writer(&out_buf);
+        ws_err = mailbox_serial.writer(&err_buf);
+        ws_in = mailbox_serial.reader(&in_buf);
+        return;
+    }
     // River sends nothing while the divisor is 0. The init also turns on the
     // FIFOs. QEMU virt ignores the divisor.
     dev = conduit.driver.ns16550a.bind(uartMmio(), .{
@@ -87,6 +132,7 @@ pub fn takeLost() bool {
 /// Returns one received byte, or null when no byte waits. Only the serial
 /// update mode reads the UART this way.
 pub fn readByte() ?u8 {
+    if (on_mailbox) return mailbox.getByte();
     var b: [1]u8 = undefined;
     return if (dev.read(&b) == 1) b[0] else null;
 }
@@ -94,6 +140,7 @@ pub fn readByte() ?u8 {
 /// Moves the bytes that wait in the UART to `buf` and returns their number.
 /// It reads the registers with no driver call, for a host that sends fast.
 pub fn readInto(buf: []u8) usize {
+    if (on_mailbox) return mailboxRead(null, buf);
     var count: usize = 0;
     while (count < buf.len and readRegister(null, lsr, .byte) & lsr_dr != 0) : (count += 1) {
         buf[count] = soc.uartRegister(rbr);
@@ -103,11 +150,16 @@ pub fn readInto(buf: []u8) usize {
 
 /// Sends `bytes` with no LF to CRLF change.
 pub fn writeRaw(bytes: []const u8) void {
+    if (on_mailbox) {
+        for (bytes) |c| mailbox.putByte(c);
+        return;
+    }
     for (bytes) |c| dev.putc(c);
 }
 
 /// True when the transmitter has sent all of its bytes.
 pub fn txEmpty() bool {
+    if (on_mailbox) return mailbox.outputEmpty();
     return dev.mmio.read(u8, lsr) & lsr_temt != 0;
 }
 
@@ -119,6 +171,7 @@ pub fn divisorFor(baud: u32) ?u16 {
 /// Programs a new rate. It does not reset the FIFOs, so a byte that the host
 /// sent early stays. Returns false and keeps the rate for a bad baud.
 pub fn setBaud(baud: u32) bool {
+    if (on_mailbox) return false;
     const div = divisorFor(baud) orelse return false;
     dev = conduit.driver.ns16550a.bind(uartMmio(), .{
         .divisor = div,

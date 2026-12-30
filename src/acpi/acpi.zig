@@ -308,10 +308,13 @@ fn build(dsdt: ?[]const u8) !void {
     var pptt_buf: [tables.ppttLen(soc.hart_count, 2)]u8 = undefined;
     const pptt = tables.pptt(&pptt_buf, &rhct_uids, toTablesCache(soc.l1i), toTablesCache(soc.l1d));
     const pptt_phys = try b.addTable("PPTT", pptt, 3);
-    const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
-    const spcr_phys = try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
+    const spcr_phys: u64 = if (soc.spcr) blk: {
+        const spcr = tables.spcr(soc.uart_base, soc.uart_io_width);
+        break :blk try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
+    } else 0;
+    // With no SPCR, the next table takes its entry.
     var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0, 0 };
-    var count: usize = 5;
+    var count: usize = if (soc.spcr) 5 else 4;
     if (dsdt != null) if (try cppcSsdt(&b)) |phys| {
         entries[count] = phys;
         count += 1;
@@ -331,13 +334,14 @@ fn build(dsdt: ?[]const u8) !void {
     qemu.setRsdp(@intCast(rsdp_phys));
 
     console.out.print("[acpi] RSDP @ {x}\n", .{rsdp_phys}) catch {};
-    console.out.print("[acpi] XSDT @ {x}, FADT @ {x}\n", .{ xsdt_phys, fadt_phys }) catch {};
-    console.out.print(
-        "[acpi] MADT @ {x}, RHCT @ {x}, SPCR @ {x} (16550 @ {x})\n",
-        .{ madt_phys, rhct_phys, spcr_phys, soc.uart_base },
-    ) catch {};
+    console.out.print("[acpi] XSDT @ {x}\n", .{xsdt_phys}) catch {};
+    console.out.print("[acpi] FADT @ {x}\n", .{fadt_phys}) catch {};
+    reportMadt(madt_phys);
+    console.out.print("[acpi] RHCT @ {x}\n", .{rhct_phys}) catch {};
     console.out.print("[acpi] PPTT @ {x}, {d} byte(s)\n", .{ pptt_phys, pptt.len }) catch {};
-    reportMadt();
+    if (soc.spcr) {
+        console.out.print("[acpi] SPCR @ {x}: 16550 @ {x}\n", .{ spcr_phys, soc.uart_base }) catch {};
+    }
 
     if (dsdt) |d| {
         // The AML blob is itself an SDT: signature[4], length at offset 4.
@@ -357,18 +361,18 @@ fn build(dsdt: ?[]const u8) !void {
     reportChecksums(rsdp_phys, xsdt_phys, fadt_phys);
 }
 
-fn reportMadt() void {
+fn reportMadt(phys: u64) void {
     switch (madt_controller) {
         .plic => |p| console.out.print(
-            "[acpi] MADT: {d} hart(s), PLIC @ {x}, {d} sources, GSI base {d}, S-context {?d}\n",
-            .{ madt_harts.len, p.base, p.num_irqs, p.gsi_base, madt_harts[0].context },
+            "[acpi] MADT @ {x}: {d} hart(s), PLIC @ {x}, {d} sources, GSI base {d}, S-context {?d}\n",
+            .{ phys, madt_harts.len, p.base, p.num_irqs, p.gsi_base, madt_harts[0].context },
         ) catch {},
         .aia => |a| if (a.aplic) |ap| console.out.print(
-            "[acpi] MADT: {d} hart(s), IMSIC @ {x}, APLIC @ {x}, {d} sources, GSI base {d}\n",
-            .{ madt_harts.len, a.imsic.base, ap.base, ap.num_sources, ap.gsi_base },
+            "[acpi] MADT @ {x}: {d} hart(s), IMSIC @ {x}, APLIC @ {x}, {d} sources, GSI base {d}\n",
+            .{ phys, madt_harts.len, a.imsic.base, ap.base, ap.num_sources, ap.gsi_base },
         ) catch {} else console.out.print(
-            "[acpi] MADT: {d} hart(s), IMSIC @ {x}, no APLIC\n",
-            .{ madt_harts.len, a.imsic.base },
+            "[acpi] MADT @ {x}: {d} hart(s), IMSIC @ {x}, no APLIC\n",
+            .{ phys, madt_harts.len, a.imsic.base },
         ) catch {},
     }
 }

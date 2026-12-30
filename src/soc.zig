@@ -1200,6 +1200,9 @@ pub const mailbox: ?Mailbox = if (has_dt) blk: {
 /// The tree has a 16550 UART. False when no tree is embedded.
 pub const uart_present: bool = firstMmio(.uart) != null;
 
+/// The ACPI tables have an SPCR. With no tree, Weir uses the default UART.
+pub const spcr: bool = !has_dt or uart_present;
+
 /// A child of /reserved-memory. Weir keeps its layout, its page pool and its
 /// memory map out of it.
 pub const Reserved = struct { base: usize, size: usize };
@@ -1365,4 +1368,14 @@ test "a cache with no sets prop is not set" {
     defer std.testing.allocator.free(dtb);
     try std.testing.expectEqual(@as(?Cache, null), try cpuCache(dtb, "i-cache"));
     try std.testing.expect(try cpuCache(dtb, "d-cache") != null);
+}
+
+test "a tree with no UART node gets no SPCR" {
+    if (!has_dt or uart_present) return error.SkipZigTest;
+    try std.testing.expect(!spcr);
+}
+
+test "a tree with a UART node gets an SPCR" {
+    if (!has_dt or !uart_present) return error.SkipZigTest;
+    try std.testing.expect(spcr);
 }
