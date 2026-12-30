@@ -4,6 +4,7 @@
   mkShell,
   zig_0_17,
   qemu,
+  dtc,
   flakever,
 }:
 stdenv.mkDerivation (finalAttrs: {
@@ -35,6 +36,7 @@ stdenv.mkDerivation (finalAttrs: {
     packages = [
       zig_0_17
       qemu
+      dtc
     ];
   };
 })

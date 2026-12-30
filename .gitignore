@@ -5,6 +5,7 @@ zig-out/
 
 # Generated/dumped device trees are passed via -Ddtb, never committed.
 *.dts
+!test/mirage/*.dts
 *.dtb
 *.asl
 *.aml

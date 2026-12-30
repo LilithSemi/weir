@@ -27,6 +27,83 @@ fn genLd(
     return out;
 }
 
+/// The soc module for the tree `dtb`, and the options module that holds its `has_dtb`.
+fn socModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    conduit_mod: *std.Build.Module,
+    dtb: ?std.Build.LazyPath,
+) struct { soc: *std.Build.Module, opts: *std.Build.Module } {
+    const soc_mod = b.createModule(.{
+        .root_source_file = b.path("src/soc.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    soc_mod.addImport("conduit", conduit_mod);
+
+    // One options module carrying `has_dtb`, shared by the soc module (as
+    // `build_options`) and the FSBL (as `fsbl_options`). It is the same flag, so
+    // sharing the module avoids two identical-content option files colliding when
+    // the FSBL graph pulls in soc.
+    const soc_opts = b.addOptions();
+    soc_opts.addOption(bool, "has_dtb", dtb != null);
+    const soc_opts_mod = soc_opts.createModule();
+    soc_mod.addImport("build_options", soc_opts_mod);
+    if (dtb) |p| soc_mod.addAnonymousImport("soc_dtb", .{ .root_source_file = p });
+    return .{ .soc = soc_mod, .opts = soc_opts_mod };
+}
+
+/// Builds the FSBL for the tree `dtb`, with the soc module of that tree.
+fn fsblBin(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    ld_gen: *std.Build.Step.Compile,
+    conduit_mod: *std.Build.Module,
+    soc_mod: *std.Build.Module,
+    dtb: ?std.Build.LazyPath,
+) std.Build.LazyPath {
+    const fmod = b.createModule(.{
+        .root_source_file = b.path("src/fsbl/start.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    fmod.addImport("soc", soc_mod); // SoC addresses, comptime from the DT
+    fmod.addImport("conduit", conduit_mod);
+    // Share the TPM2 command layer (which pulls in the TIS transport) and the
+    // handoff record so the FSBL can measure main Weir into the TPM.
+    const fsbl_tpm2_mod = b.createModule(.{
+        .root_source_file = b.path("src/tpm/tpm2.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    fmod.addImport("tpm2", fsbl_tpm2_mod);
+    const fsbl_handoff_mod = b.createModule(.{
+        .root_source_file = b.path("src/boot_handoff.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    });
+    fmod.addImport("boot_handoff", fsbl_handoff_mod);
+    fmod.addImport("rcp_device", b.createModule(.{
+        .root_source_file = b.path("src/rcp/ctrl_proto.zig"),
+        .target = target,
+        .optimize = optimize,
+        .code_model = .medium,
+    }));
+
+    const fexe = b.addExecutable(.{ .name = "weir-fsbl", .root_module = fmod });
+    fexe.entry = .{ .symbol_name = "_start" };
+    fexe.setLinkerScript(genLd(b, ld_gen, dtb, "fsbl", null));
+
+    const fbin = fexe.addObjCopy(.{ .format = .binary });
+    return fbin.getOutput();
+}
+
 const AppBuild = struct {
     elf2efi: *std.Build.Step.Compile,
     target: std.Build.ResolvedTarget,
@@ -74,6 +151,12 @@ const TestFlags = struct {
     capsule_test_region: bool = false,
     /// The board file of the test firmware, in place of the one of the build.
     board_info: ?std.Build.LazyPath = null,
+    /// The tree of the test firmware, in place of the one of the build.
+    tree: ?struct {
+        soc: *std.Build.Module,
+        dtb: std.Build.LazyPath,
+        options: *std.Build.Step.Options,
+    } = null,
 };
 
 /// Builds the firmware of `mod` with `apps` as its apps volume.
@@ -97,8 +180,15 @@ fn testFirmware(
         const replaced = std.mem.eql(u8, key, "weir_apps") or
             (flags.guard_selftest and std.mem.eql(u8, key, "pci_options")) or
             (flags.capsule_test_region and std.mem.eql(u8, key, "capsule_options")) or
-            (flags.board_info != null and std.mem.eql(u8, key, "board_info"));
+            (flags.board_info != null and std.mem.eql(u8, key, "board_info")) or
+            (flags.tree != null and (std.mem.eql(u8, key, "soc") or
+                std.mem.eql(u8, key, "weir_dtb") or std.mem.eql(u8, key, "build_options")));
         if (!replaced) test_mod.addImport(key, entry.value_ptr.*);
+    }
+    if (flags.tree) |tree| {
+        test_mod.addImport("soc", tree.soc);
+        test_mod.addAnonymousImport("weir_dtb", .{ .root_source_file = tree.dtb });
+        test_mod.addOptions("build_options", tree.options);
     }
     test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
     if (flags.board_info) |p| test_mod.addAnonymousImport("board_info", .{ .root_source_file = p });
@@ -155,6 +245,74 @@ fn imageOnlyEsp(b: *std.Build, target: std.Build.ResolvedTarget, name: []const u
     const img = disk.addOutputFileArg(b.fmt("{s}_esp.img", .{name}));
     disk.addFileArg(kernel.addObjCopy(.{ .format = .binary }).getOutput());
     return img;
+}
+
+/// Tells if the dependency `name` is on the disk, without a request to fetch it.
+fn fetched(b: *std.Build, name: []const u8) bool {
+    for (b.available_deps) |dep| {
+        if (std.mem.eql(u8, dep[0], name)) return std.Build.package_map.get(dep[1]).?.available;
+    }
+    return false;
+}
+
+/// What the `mirage-test` step needs to build images and tests.
+const MirageCtx = struct {
+    b: *std.Build,
+    /// The paths the harness reads, as `mirage_paths`.
+    paths: *std.Build.Step.Options,
+    step: *std.Build.Step,
+    harness: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    ld_gen: *std.Build.Step.Compile,
+    conduit_mod: *std.Build.Module,
+    mod: *std.Build.Module,
+    tree_options: *std.Build.Step.Options,
+    packer: *std.Build.Step.Compile,
+};
+
+/// Builds the FSBL and the packed firmware of the tree `tree`, and gives the
+/// harness `<name>_tree`, `<name>_fsbl` and `<name>_firmware`.
+fn mirageImage(
+    b: *std.Build,
+    ctx: MirageCtx,
+    name: []const u8,
+    tree: std.Build.LazyPath,
+    apps: std.Build.LazyPath,
+    flags: TestFlags,
+) void {
+    const soc = socModule(b, ctx.target, ctx.optimize, ctx.conduit_mod, tree);
+    var tree_flags = flags;
+    tree_flags.tree = .{ .soc = soc.soc, .dtb = tree, .options = ctx.tree_options };
+    const ld = genLd(b, ctx.ld_gen, tree, "main", null);
+    const firmware = testFirmware(b, ctx.mod, ld, b.fmt("weir-mirage-{s}", .{name}), apps, tree_flags);
+    const pack = b.addRunArtifact(ctx.packer);
+    pack.addFileArg(firmware.getOutput());
+    const packed_bin = pack.addOutputFileArg(b.fmt("weir-mirage-{s}-packed.bin", .{name}));
+    pack.addFileArg(tree);
+    const fsbl = fsblBin(b, ctx.target, ctx.optimize, ctx.ld_gen, ctx.conduit_mod, soc.soc, tree);
+    ctx.paths.addOptionPath(b.fmt("{s}_tree", .{name}), tree);
+    ctx.paths.addOptionPath(b.fmt("{s}_fsbl", .{name}), fsbl);
+    ctx.paths.addOptionPath(b.fmt("{s}_firmware", .{name}), packed_bin);
+}
+
+/// Gives the harness `<name>_disk`, a card image.
+fn mirageDisk(ctx: MirageCtx, name: []const u8, image: std.Build.LazyPath) void {
+    ctx.paths.addOptionPath(ctx.b.fmt("{s}_disk", .{name}), image);
+}
+
+/// Runs the tests of `test/mirage/<root>.zig` in the step.
+fn mirageTests(b: *std.Build, ctx: MirageCtx, root: []const u8) void {
+    const tests = b.addTest(.{
+        .name = b.fmt("mirage-{s}", .{root}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("test/mirage/{s}.zig", .{root})),
+            .target = b.graph.host,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "harness", .module = ctx.harness }},
+        }),
+    });
+    ctx.step.dependOn(&b.addRunArtifact(tests).step);
 }
 
 pub fn build(b: *std.Build) void {
@@ -372,22 +530,26 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // The options of a firmware with its own tree differ only in `has_dtb`.
     const options = b.addOptions();
-    options.addOption(bool, "has_aml", aml_path != null);
-    options.addOption(bool, "has_dtb", dtb_path != null);
-    options.addOption(bool, "has_payload", has_payload);
-    options.addOption(bool, "has_pe_app", pe_app_path != null);
-    options.addOption(bool, "disk_boot", disk_boot);
-    options.addOption(bool, "boot_manager", boot_manager);
-    options.addOption(bool, "has_initrd", initrd_path != null);
-    options.addOption(std.SemanticVersion, "version", weir_version);
-    options.addOption([]const u8, "bios_date", bios_date);
-    options.addOption(bool, "var_selftest", var_selftest);
-    options.addOption(bool, "rt_selftest", rt_selftest);
-    options.addOption(bool, "serial_update", serial_update);
-    options.addOption(bool, "netboot_first", netboot_first);
-    options.addOption(bool, "rcp", rcp);
-    options.addOption(bool, "has_apps", app_count > 0);
+    const tree_options = b.addOptions();
+    for ([_]*std.Build.Step.Options{ options, tree_options }, [_]bool{ dtb_path != null, true }) |opts, has_dtb| {
+        opts.addOption(bool, "has_aml", aml_path != null);
+        opts.addOption(bool, "has_dtb", has_dtb);
+        opts.addOption(bool, "has_payload", has_payload);
+        opts.addOption(bool, "has_pe_app", pe_app_path != null);
+        opts.addOption(bool, "disk_boot", disk_boot);
+        opts.addOption(bool, "boot_manager", boot_manager);
+        opts.addOption(bool, "has_initrd", initrd_path != null);
+        opts.addOption(std.SemanticVersion, "version", weir_version);
+        opts.addOption([]const u8, "bios_date", bios_date);
+        opts.addOption(bool, "var_selftest", var_selftest);
+        opts.addOption(bool, "rt_selftest", rt_selftest);
+        opts.addOption(bool, "serial_update", serial_update);
+        opts.addOption(bool, "netboot_first", netboot_first);
+        opts.addOption(bool, "rcp", rcp);
+        opts.addOption(bool, "has_apps", app_count > 0);
+    }
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -409,23 +571,9 @@ pub fn build(b: *std.Build) void {
     });
     const conduit_mod = conduit_dep.module("conduit");
 
-    const soc_mod = b.createModule(.{
-        .root_source_file = b.path("src/soc.zig"),
-        .target = target,
-        .optimize = optimize,
-        .code_model = .medium,
-    });
-    soc_mod.addImport("conduit", conduit_mod);
-
-    // One options module carrying `has_dtb`, shared by the soc module (as
-    // `build_options`) and the FSBL (as `fsbl_options`). It is the same flag, so
-    // sharing the module avoids two identical-content option files colliding when
-    // the FSBL graph pulls in soc.
-    const soc_opts = b.addOptions();
-    soc_opts.addOption(bool, "has_dtb", dtb_path != null);
-    const soc_opts_mod = soc_opts.createModule();
-    soc_mod.addImport("build_options", soc_opts_mod);
-    if (dtb_path) |p| soc_mod.addAnonymousImport("soc_dtb", .{ .root_source_file = p });
+    const soc = socModule(b, target, optimize, conduit_mod, dtb_path);
+    const soc_mod = soc.soc;
+    const soc_opts_mod = soc.opts;
 
     mod.addImport("soc", soc_mod);
     mod.addImport("conduit", conduit_mod);
@@ -1090,48 +1238,66 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // `zig build mirage-test` boots Weir in process on Mirage's River machine.
+    // With no dtc it does nothing. Zig fetches each lazy dependency that the
+    // build script asks for, whatever the step. Thus the script asks for Mirage
+    // only when it is already on the disk.
+    const mirage_step = b.step("mirage-test", "Boot Weir on Mirage's River machine and run the console tests");
+    mirage: {
+        const dtc = b.findProgram(.{ .names = &.{"dtc"} }) orelse break :mirage;
+        if (!fetched(b, "mirage")) {
+            const fail = b.addFail("Mirage is not fetched: run `zig build --fetch=all`, or give --fork=<path to mirage>");
+            mirage_step.dependOn(&fail.step);
+            break :mirage;
+        }
+        const mirage_dep = b.lazyDependency("mirage", .{
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+        }) orelse break :mirage;
+        const machine_mod = mirage_dep.builder.modules.get("mirage-machine") orelse {
+            const fail = b.addFail("this Mirage has no mirage-machine module: give --fork=<path to mirage>");
+            mirage_step.dependOn(&fail.step);
+            break :mirage;
+        };
+        const paths = b.addOptions();
+        const ctx: MirageCtx = .{
+            .b = b,
+            .paths = paths,
+            .step = mirage_step,
+            .harness = b.createModule(.{
+                .root_source_file = b.path("test/mirage/harness.zig"),
+                .target = b.graph.host,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "mirage-machine", .module = machine_mod },
+                    .{ .name = "mirage_paths", .module = paths.createModule() },
+                },
+            }),
+            .target = target,
+            .optimize = optimize,
+            .ld_gen = ld_gen,
+            .conduit_mod = conduit_mod,
+            .mod = mod,
+            .tree_options = tree_options,
+            .packer = packer,
+        };
+        const compile = b.addSystemCommand(&.{ dtc, "-I", "dts", "-O", "dtb", "-o" });
+        const minimal_dtb = compile.addOutputFileArg("minimal.dtb");
+        compile.addFileArg(b.path("test/mirage/minimal.dts"));
+
+        if (app_count > 0) {
+            mirageImage(b, ctx, "minimal", minimal_dtb, apps_image, .{});
+            mirageTests(b, ctx, "minimal");
+        }
+    }
+
     // First-stage boot loader: a separate tiny image that runs from SRAM/flash
     // at reset, brings up DRAM, and loads the main firmware into it. Hardware
     // addresses come from the SoC device tree (the shared soc module, comptime);
     // only the flash layout policy and link base are options. `zig build fsbl`.
     {
-        const fmod = b.createModule(.{
-            .root_source_file = b.path("src/fsbl/start.zig"),
-            .target = target,
-            .optimize = optimize,
-            .code_model = .medium,
-        });
-        fmod.addImport("soc", soc_mod); // SoC addresses, comptime from the DT
-        fmod.addImport("conduit", conduit_mod);
-        // Share the TPM2 command layer (which pulls in the TIS transport) and the
-        // handoff record so the FSBL can measure main Weir into the TPM.
-        const fsbl_tpm2_mod = b.createModule(.{
-            .root_source_file = b.path("src/tpm/tpm2.zig"),
-            .target = target,
-            .optimize = optimize,
-            .code_model = .medium,
-        });
-        fmod.addImport("tpm2", fsbl_tpm2_mod);
-        const fsbl_handoff_mod = b.createModule(.{
-            .root_source_file = b.path("src/boot_handoff.zig"),
-            .target = target,
-            .optimize = optimize,
-            .code_model = .medium,
-        });
-        fmod.addImport("boot_handoff", fsbl_handoff_mod);
-        fmod.addImport("rcp_device", b.createModule(.{
-            .root_source_file = b.path("src/rcp/ctrl_proto.zig"),
-            .target = target,
-            .optimize = optimize,
-            .code_model = .medium,
-        }));
-
-        const fexe = b.addExecutable(.{ .name = "weir-fsbl", .root_module = fmod });
-        fexe.entry = .{ .symbol_name = "_start" };
-        fexe.setLinkerScript(genLd(b, ld_gen, dtb_path, "fsbl", null));
-
-        const fbin = fexe.addObjCopy(.{ .format = .binary });
-        const finstall = b.addInstallBinFile(fbin.getOutput(), "weir-fsbl.bin");
+        const fbin = fsblBin(b, target, optimize, ld_gen, conduit_mod, soc_mod, dtb_path);
+        const finstall = b.addInstallBinFile(fbin, "weir-fsbl.bin");
 
         b.getInstallStep().dependOn(&finstall.step);
 
@@ -1155,7 +1321,7 @@ pub fn build(b: *std.Build) void {
 
         const make_img = b.addRunArtifact(flash_packer);
         if (dtb_path) |lp| make_img.addFileArg(lp) else make_img.addArg("");
-        make_img.addFileArg(fbin.getOutput());
+        make_img.addFileArg(fbin);
         make_img.addFileArg(packed_bin);
         const weir_img = make_img.addOutputFileArg("weir.img");
         const install_img = b.addInstallBinFile(weir_img, "weir.img");
