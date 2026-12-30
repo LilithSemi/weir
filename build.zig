@@ -247,14 +247,6 @@ fn imageOnlyEsp(b: *std.Build, target: std.Build.ResolvedTarget, name: []const u
     return img;
 }
 
-/// Tells if the dependency `name` is on the disk, without a request to fetch it.
-fn fetched(b: *std.Build, name: []const u8) bool {
-    for (b.available_deps) |dep| {
-        if (std.mem.eql(u8, dep[0], name)) return std.Build.package_map.get(dep[1]).?.available;
-    }
-    return false;
-}
-
 /// What the `mirage-test` step needs to build images and tests.
 const MirageCtx = struct {
     b: *std.Build,
@@ -1239,26 +1231,15 @@ pub fn build(b: *std.Build) void {
     }
 
     // `zig build mirage-test` boots Weir in process on Mirage's River machine.
-    // With no dtc it does nothing. Zig fetches each lazy dependency that the
-    // build script asks for, whatever the step. Thus the script asks for Mirage
-    // only when it is already on the disk.
+    // With no dtc it does nothing.
     const mirage_step = b.step("mirage-test", "Boot Weir on Mirage's River machine and run the console tests");
     mirage: {
         const dtc = b.findProgram(.{ .names = &.{"dtc"} }) orelse break :mirage;
-        if (!fetched(b, "mirage")) {
-            const fail = b.addFail("Mirage is not fetched: run `zig build --fetch=all`, or give --fork=<path to mirage>");
-            mirage_step.dependOn(&fail.step);
-            break :mirage;
-        }
-        const mirage_dep = b.lazyDependency("mirage", .{
+        const mirage_dep = b.dependency("mirage", .{
             .target = b.graph.host,
             .optimize = .ReleaseFast,
-        }) orelse break :mirage;
-        const machine_mod = mirage_dep.builder.modules.get("mirage-machine") orelse {
-            const fail = b.addFail("this Mirage has no mirage-machine module: give --fork=<path to mirage>");
-            mirage_step.dependOn(&fail.step);
-            break :mirage;
-        };
+        });
+        const machine_mod = mirage_dep.module("mirage-machine");
         const paths = b.addOptions();
         const ctx: MirageCtx = .{
             .b = b,

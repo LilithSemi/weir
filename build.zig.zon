@@ -23,7 +23,6 @@
         .mirage = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/mirage#b70b2f02acaa5846d6068ca6524ede9a57fa0bce",
             .hash = "mirage-0.1.0-ORLT6EC8HADsy-3KLbseTsqnHOFkSdzy2LT6BJJcZpME",
-            .lazy = true,
         },
     },
     .paths = .{""},
