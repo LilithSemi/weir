@@ -8,6 +8,7 @@
 
 const clint = @import("../arch/riscv/clint.zig");
 const reset = @import("reset.zig");
+const mailbox = @import("../mailbox/mailbox.zig");
 
 pub const MAX_HARTS = 8;
 
@@ -49,6 +50,9 @@ pub fn service(hartid: usize) bool {
     // acknowledge sets MSIP again, so its ops are not lost.
     clint.clearIpi(hartid);
     asm volatile ("fence o, r" ::: .{ .memory = true });
+    // The host sends a software interrupt after it sets `stop`. The trap path
+    // and the hsm wait loop both come here.
+    if (mailbox.enabled) mailbox.checkStop(hartid);
     return run(hartid, ~@as(u32, 0)) & SOFT != 0;
 }
 

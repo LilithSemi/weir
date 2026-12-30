@@ -7,6 +7,7 @@ const csr = @import("../arch/riscv/csr.zig");
 const cpu = @import("../arch/riscv/cpu.zig");
 const ipi = @import("ipi.zig");
 const soc = @import("soc");
+const mailbox = @import("../mailbox/mailbox.zig");
 
 const mstatus_mie: usize = 1 << 3;
 const mstatus_mprv: usize = 1 << 17;
@@ -23,7 +24,11 @@ const rc_status = 0x08;
 
 pub const Reboot = enum { warm, cold };
 
+// The state that a STOP op gives the host.
+var stop_state: mailbox.State = .shutdown;
+
 pub fn shutdown() noreturn {
+    if (mailbox.enabled) stopAll(.shutdown);
     if (soc.power_controller) |pc| {
         if (pc.soft_off) |typ| {
             others(ipi.STOP);
@@ -38,6 +43,7 @@ pub fn shutdown() noreturn {
 }
 
 pub fn reboot(kind: Reboot) noreturn {
+    if (mailbox.enabled) stopAll(.reboot);
     if (soc.power_controller) |pc| {
         if (pc.warm or pc.cold) {
             const cold = kind == .cold and pc.cold;
@@ -83,8 +89,10 @@ pub fn printCause() void {
     console.out.print("[weir] reset cause {d}: {s}\n", .{ cause, name }) catch {};
 }
 
-/// Stops this hart. No interrupt wakes it.
+/// Stops this hart. No interrupt wakes it. With the mailbox, the hart goes
+/// back to the loader.
 pub fn stopHart() noreturn {
+    if (mailbox.enabled) mailbox.exit(csr.read("mhartid"), stop_state);
     csr.write("mie", 0);
     cpu.halt();
 }
@@ -115,6 +123,13 @@ fn writeReg(address: usize, value: u32) void {
 fn readReg(address: usize) u32 {
     const register: *volatile u32 = @ptrFromInt(address);
     return register.*;
+}
+
+/// Stops each hart at the loader with `state`. The host monitor ends the run.
+fn stopAll(state: mailbox.State) noreturn {
+    stop_state = state;
+    others(ipi.STOP);
+    mailbox.exit(csr.read("mhartid"), state);
 }
 
 fn others(op: u32) void {

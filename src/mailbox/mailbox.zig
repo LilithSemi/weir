@@ -7,6 +7,7 @@ const tm = @import("tenstorrent-mailbox");
 const soc = @import("soc");
 const csr = @import("../arch/riscv/csr.zig");
 const box = @import("box.zig");
+const rt_abi = @import("../var/rt_abi.zig");
 
 pub const State = box.State;
 
@@ -139,13 +140,24 @@ fn writeReg(ctx: ?*anyopaque, off: usize, width: conduit.Mmio.Width, value: u64)
 }
 
 /// Ends a wait that saw `stop`. S-mode cannot jump to the loader, so the hart
-/// calls the SBI hart_stop, which also works from M-mode. The parked hart then
-/// takes the software interrupt of the host, and `checkStop` exits.
+/// calls the SBI hart_stop, which also works from M-mode. The hart then parks in
+/// `hsm.wait`, which checks `stop` before its first wfi and after each wake.
 fn stopped() noreturn {
     asm volatile ("ecall"
         :
         : [fid] "{a6}" (@as(usize, sbi_hart_stop)),
           [eid] "{a7}" (@as(usize, sbi_hsm)),
+        : .{ .memory = true });
+    unreachable;
+}
+
+/// Gives the host `failed` for a panic, from M-mode or S-mode.
+pub fn panicked(ret_addr: usize) noreturn {
+    asm volatile ("ecall"
+        :
+        : [ra] "{a0}" (ret_addr),
+          [fid] "{a6}" (rt_abi.fid_panic),
+          [eid] "{a7}" (rt_abi.eid),
         : .{ .memory = true });
     unreachable;
 }

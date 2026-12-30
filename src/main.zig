@@ -20,6 +20,7 @@ const boot_vars = @import("boot/vars.zig");
 const capsule_disk = @import("capsule/disk.zig");
 const hotkey = @import("boot/hotkey.zig");
 const image_boot = @import("boot/image_boot.zig");
+const mailbox = @import("mailbox/mailbox.zig");
 const privilege = @import("arch/riscv/mode.zig");
 const aia = @import("arch/riscv/aia.zig");
 const uefi = @import("uefi/uefi.zig");
@@ -47,6 +48,7 @@ pub const panic = std.debug.FullPanic(panicHandler);
 
 fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
     console.out.print("\n[weir] PANIC: {s} (ra={?x})\n", .{ msg, ret_addr }) catch {};
+    if (mailbox.enabled) mailbox.panicked(ret_addr orelse 0);
     cpu.halt();
 }
 

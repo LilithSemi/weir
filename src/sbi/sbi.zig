@@ -16,6 +16,7 @@ const ipi_mailbox = @import("ipi.zig");
 const vars = @import("vars.zig");
 const rt_abi = @import("../var/rt_abi.zig");
 const reset = @import("reset.zig");
+const mailbox = @import("../mailbox/mailbox.zig");
 const mode = @import("../arch/riscv/mode.zig");
 const soc = @import("soc");
 const board = @import("../board.zig");
@@ -241,6 +242,7 @@ fn probe(eid: usize) usize {
 /// in a0, and comes back only when it is denied. The exit boot services call
 /// gives load and store access faults back to S-mode.
 fn vendor(fid: usize, args: [6]usize) Ret {
+    if (mailbox.enabled and fid == rt_abi.fid_panic) mailbox.fail(csr.read("mhartid"), 0, args[0], 0);
     return switch (fid) {
         rt_abi.fid_call => vars.call(args[0]),
         rt_abi.fid_image_returned => {

@@ -11,6 +11,9 @@ pub const fid_exit_boot_services: usize = 2;
 /// Apply a capsule. a0 holds its physical address and a1 its length. The value
 /// that comes back holds the EFI result and the ESRT status, see packCapsule.
 pub const fid_capsule: usize = 3;
+/// A Weir panic on a tile with the host mailbox. a0 holds the return address of
+/// the panic. The call does not return.
+pub const fid_panic: usize = 4;
 
 pub const max_name_units = 256;
 pub const max_data_len = 32 * 1024;

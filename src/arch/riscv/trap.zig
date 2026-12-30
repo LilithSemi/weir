@@ -6,6 +6,7 @@
 //! goes to the fail path of that access. Other access faults from S-mode or
 //! U-mode go to the supervisor.
 
+const std = @import("std");
 const csr = @import("csr.zig");
 const cpu = @import("cpu.zig");
 const clint = @import("clint.zig");
@@ -15,6 +16,7 @@ const console = @import("../../console/console.zig");
 const guard = @import("../../pci/guard.zig");
 const page_walk = @import("page_walk.zig");
 const soc = @import("soc");
+const mailbox = @import("../../mailbox/mailbox.zig");
 
 /// Saved integer registers, indexed by register number (x0 slot unused).
 pub const TrapFrame = extern struct {
@@ -602,10 +604,16 @@ fn reportBusError() void {
     }) catch {};
 }
 
+const fatal_format = "\n[weir] unhandled trap: mcause={x} mepc={x} mtval={x}\n";
+
 fn reportFatal(mcause: usize) noreturn {
-    console.out.print(
-        "\n[weir] unhandled trap: mcause={x} mepc={x} mtval={x}\n",
-        .{ mcause, csr.read("mepc"), csr.read("mtval") },
-    ) catch {};
+    if (mailbox.enabled) {
+        // The line goes out only when it fits, so a full ring cannot hold the hart.
+        var buf: [128]u8 = undefined;
+        const line = std.fmt.bufPrint(&buf, fatal_format, .{ mcause, csr.read("mepc"), csr.read("mtval") }) catch unreachable;
+        mailbox.writeIfRoom(line);
+        mailbox.fail(csr.read("mhartid"), mcause, csr.read("mepc"), csr.read("mtval"));
+    }
+    console.out.print(fatal_format, .{ mcause, csr.read("mepc"), csr.read("mtval") }) catch {};
     cpu.halt();
 }

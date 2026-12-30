@@ -8,6 +8,7 @@ const csr = @import("../arch/riscv/csr.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const mode = @import("../arch/riscv/mode.zig");
 const ipi = @import("ipi.zig");
+const mailbox = @import("../mailbox/mailbox.zig");
 
 pub const MAX_HARTS = 8;
 
@@ -108,6 +109,8 @@ pub fn hartStatus(target: usize) ?usize {
 /// started, it drops into S-mode at the requested entry. Never returns.
 pub fn wait(hartid: usize) noreturn {
     csr.set("mie", MIE_MSIE); // let wfi wake on a software interrupt
+    // The host may set `stop` and send its interrupt before this hart parks.
+    if (mailbox.enabled) mailbox.checkStop(hartid);
     while (true) {
         asm volatile ("wfi");
         // Drain the mailbox: a remote fence aimed at this stopped hart runs as

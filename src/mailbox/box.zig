@@ -228,3 +228,14 @@ test "the state and the fault fields go in the request of the hart" {
     try testing.expectEqual(@as(u64, 0x1000_2000), box.requests[3].fault_value);
     try testing.expectEqual(State.off, box.requests[2].state);
 }
+
+test "a panic writes cause 0 and value 0 over an old fault" {
+    var box = ready();
+    setFault(&box, 1, 5, 0x1000, 0x2000);
+    setFault(&box, 1, 0, 0x4000_3000_5678, 0);
+    setState(&box, 1, .failed);
+    try testing.expectEqual(State.failed, box.requests[1].state);
+    try testing.expectEqual(@as(u64, 0), box.requests[1].fault_cause);
+    try testing.expectEqual(@as(u64, 0x4000_3000_5678), box.requests[1].fault_pc);
+    try testing.expectEqual(@as(u64, 0), box.requests[1].fault_value);
+}
