@@ -1128,7 +1128,7 @@ test "the uart clock comes from the uart node, not from a default" {
     // `uart_clock` uses the device-class clock lookup that the timebase must
     // not use. That is correct here: the rate belongs to the UART, and the
     // ns16550a node declares it.
-    if (!has_dt) return error.SkipZigTest;
+    if (!has_dt or !uart_present) return error.SkipZigTest;
     try std.testing.expect(firstClockHz(.uart) != null);
     try std.testing.expectEqual(firstClockHz(.uart).?, @as(u64, uart_clock));
 }
@@ -1168,6 +1168,71 @@ pub const rcp_base: ?usize = if (!has_dt) null else blk: {
     break :blk @intCast(r.base);
 };
 
+/// The host mailbox of a Tenstorrent Blackhole X280 tile, and the loader that a
+/// stopped hart jumps to.
+pub const Mailbox = struct { base: usize, loader: usize };
+
+const mailbox_id = "tenstorrent,blackhole-mailbox";
+
+fn mailboxFrom(dtb: []const u8) error{NoLoader}!?Mailbox {
+    const r = dt_reg.first(dtb, mailbox_id) orelse return null;
+    const high = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 0) orelse return error.NoLoader;
+    const low = dt_reg.propCell(dtb, mailbox_id, "tenstorrent,loader", 1) orelse return error.NoLoader;
+    return .{ .base = @intCast(r.base), .loader = @intCast(@as(u64, high) << 32 | low) };
+}
+
+/// Null when the tree has no mailbox node.
+pub const mailbox: ?Mailbox = if (has_dt) blk: {
+    @setEvalBranchQuota(8_000_000);
+    break :blk mailboxFrom(@embedFile("soc_dtb")) catch
+        @compileError("the " ++ mailbox_id ++ " node has no tenstorrent,loader of two cells");
+} else null;
+
+/// The tree has a 16550 UART. False when no tree is embedded.
+pub const uart_present: bool = firstMmio(.uart) != null;
+
+/// A child of /reserved-memory. Weir keeps its layout, its page pool and its
+/// memory map out of it.
+pub const Reserved = struct { base: usize, size: usize };
+
+// The display code places a framebuffer that `memory-region` names.
+fn isFramebuffer(r: dt_reg.Region) bool {
+    for (displays_arr) |d| {
+        if (d.fixed) |f| if (f.base == r.base) return true;
+    }
+    return false;
+}
+
+fn reservedKept(comptime dtb: []const u8) usize {
+    @setEvalBranchQuota(16_000_000);
+    var n: usize = 0;
+    for (0..dt_reg.reservedCount(dtb)) |i| {
+        const r = dt_reg.reservedNth(dtb, i) orelse
+            @compileError("a /reserved-memory node in the device tree has a reg that does not decode");
+        if (!isFramebuffer(r)) n += 1;
+    }
+    return n;
+}
+
+fn reservedList(comptime dtb: []const u8, comptime n: usize) [n]Reserved {
+    @setEvalBranchQuota(16_000_000);
+    var out: [n]Reserved = undefined;
+    var i: usize = 0;
+    for (0..dt_reg.reservedCount(dtb)) |child| {
+        const r = dt_reg.reservedNth(dtb, child).?;
+        if (isFramebuffer(r)) continue;
+        out[i] = .{ .base = @intCast(r.base), .size = @intCast(r.size) };
+        i += 1;
+    }
+    return out;
+}
+
+const reserved_len: usize = if (has_dt) reservedKept(@embedFile("soc_dtb")) else 0;
+const reserved_arr: [reserved_len]Reserved = if (has_dt) reservedList(@embedFile("soc_dtb"), reserved_len) else .{};
+
+/// Every child of /reserved-memory but the display framebuffers, in tree order.
+pub const reserved: []const Reserved = &reserved_arr;
+
 /// The status words of a Harbor DDR3 controller. Null when the build has none.
 pub const ddr3_status: ?dt_reg.Region = if (!has_dt) null else blk: {
     @setEvalBranchQuota(4_000_000);
@@ -1182,6 +1247,47 @@ pub const sram_present: bool = has_dt and blk: {
 
 test "the pci host reader tests run with the soc tests" {
     _ = pci_dt;
+}
+
+fn mailboxTree(gpa: std.mem.Allocator, loader: bool) ![]u8 {
+    var b = conduit.dtree.Builder.init(gpa);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.beginNode("mailbox@3f100000");
+    try b.propString("compatible", mailbox_id);
+    try b.propCells("reg", &.{ 0, 0x3f100000, 0, 0x100000 });
+    if (loader) try b.propCells("tenstorrent,loader", &.{ 0x4000, 0x3f000000 });
+    try b.endNode();
+    try b.endNode();
+    return b.finish();
+}
+
+test "the mailbox node gives the mailbox base and the loader" {
+    const dtb = try mailboxTree(std.testing.allocator, true);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectEqual(@as(?Mailbox, .{ .base = 0x3f10_0000, .loader = 0x4000_3f00_0000 }), try mailboxFrom(dtb));
+}
+
+test "a mailbox node with no loader is an error" {
+    const dtb = try mailboxTree(std.testing.allocator, false);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectError(error.NoLoader, mailboxFrom(dtb));
+}
+
+test "a tree with no mailbox node has no mailbox" {
+    const dtb = try cacheTree(std.testing.allocator, 16384, true);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectEqual(@as(?Mailbox, null), try mailboxFrom(dtb));
+}
+
+test "the loader of the mailbox is in a reserved range" {
+    const m = mailbox orelse return error.SkipZigTest;
+    for (reserved) |r| {
+        if (r.base <= m.loader and m.loader < r.base + r.size) return;
+    }
+    return error.LoaderNotReserved;
 }
 
 test "the store bus error gate counts the cpu nodes with a property" {

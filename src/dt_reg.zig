@@ -413,6 +413,56 @@ pub fn firstEnabled(dtb: []const u8, compatible: []const u8) ?usize {
     return null;
 }
 
+/// The `reg` of child `index` of /reserved-memory, with the cells that
+/// /reserved-memory declares. A reserved-memory node under a bus does not count.
+fn reservedReg(dtb: []const u8, index: usize) ?Node {
+    var rd = conduit.dtree.Reader.initBuffer(dtb) catch return null;
+    var it = rd.nodeIterator();
+    var root_depth: ?usize = null;
+    var parent_depth: ?usize = null;
+    var cells: Frame = .{};
+    var seen: usize = 0;
+    while (it.next() catch return null) |event| switch (event) {
+        .begin => |bg| {
+            const root = root_depth orelse bg.depth;
+            root_depth = root;
+            if (parent_depth) |d| {
+                if (bg.depth <= d) parent_depth = null;
+            }
+            if (bg.depth == root + 1 and std.mem.eql(u8, bg.name, "reserved-memory")) {
+                parent_depth = bg.depth;
+                cells = .{};
+            }
+        },
+        // A property reports the depth of its node plus one.
+        .prop => |p| if (parent_depth) |d| {
+            if (p.depth == d + 1 and p.value.len >= cell_bytes) {
+                if (std.mem.eql(u8, p.name, "#address-cells")) cells.addr_cells = std.mem.readInt(u32, p.value[0..cell_bytes], .big);
+                if (std.mem.eql(u8, p.name, "#size-cells")) cells.size_cells = std.mem.readInt(u32, p.value[0..cell_bytes], .big);
+            } else if (p.depth == d + 2 and std.mem.eql(u8, p.name, "reg")) {
+                if (seen == index) return .{ .reg = p.value, .addr_cells = cells.addr_cells, .size_cells = cells.size_cells, .prop = null };
+                seen += 1;
+            }
+        },
+        .end => {},
+    };
+    return null;
+}
+
+/// The first `reg` entry of child `index` of /reserved-memory. Null when the
+/// child does not exist or its reg does not decode.
+pub fn reservedNth(dtb: []const u8, index: usize) ?Region {
+    const node = reservedReg(dtb, index) orelse return null;
+    return node.region();
+}
+
+/// The number of children of /reserved-memory that have a `reg`.
+pub fn reservedCount(dtb: []const u8) usize {
+    var n: usize = 0;
+    while (reservedReg(dtb, n) != null) n += 1;
+    return n;
+}
+
 test "the PHY address is the reg of the node that phy-handle names" {
     var b = conduit.dtree.Builder.init(testing.allocator);
     defer b.deinit();
@@ -494,4 +544,58 @@ test "the cells of a node and of the bus above it" {
     try testing.expectEqual(Cells{ .parent_addr = 1, .addr = 3, .size = 2 }, nthCells(dtb, id, 0).?);
     try testing.expectEqual(@as(u64, 0x100000), nth(dtb, id, 0).?.size);
     try testing.expect(nthCells(dtb, id, 1) == null);
+}
+
+test "a child of /reserved-memory gives its reg with the cells of /reserved-memory" {
+    const dtb = try displayTree(testing.allocator);
+    defer testing.allocator.free(dtb);
+    try testing.expectEqual(@as(usize, 1), reservedCount(dtb));
+    try testing.expectEqual(@as(?Region, .{ .base = 0x81e00000, .size = 0x200000 }), reservedNth(dtb, 0));
+    try testing.expectEqual(@as(?Region, null), reservedNth(dtb, 1));
+}
+
+test "only the reserved-memory node under the root counts" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.beginNode("reserved-memory");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.propEmpty("ranges");
+    try b.beginNode("loader@40003f000000");
+    try b.propCells("reg", &.{ 0x4000, 0x3f000000, 0, 0x200000 });
+    try b.propEmpty("no-map");
+    try b.endNode();
+    try b.beginNode("pool@400040000000");
+    try b.propCells("reg", &.{ 0x4000, 0x40000000, 0, 0x100000 });
+    try b.endNode();
+    try b.endNode();
+    try b.beginNode("soc");
+    try b.beginNode("reserved-memory");
+    try b.beginNode("other@0");
+    try b.propCells("reg", &.{ 0, 0x1000 });
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    try testing.expectEqual(@as(usize, 2), reservedCount(dtb));
+    try testing.expectEqual(@as(?Region, .{ .base = 0x4000_3f00_0000, .size = 0x200000 }), reservedNth(dtb, 0));
+    try testing.expectEqual(@as(?Region, .{ .base = 0x4000_4000_0000, .size = 0x100000 }), reservedNth(dtb, 1));
+}
+
+test "a tree with no /reserved-memory has no reserved children" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.beginNode("memory@80000000");
+    try b.propCells("reg", &.{ 0, 0x80000000, 0x10000000 });
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    try testing.expectEqual(@as(usize, 0), reservedCount(dtb));
 }
