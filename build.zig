@@ -1,6 +1,7 @@
 const std = @import("std");
 const phantom = @import("phantom");
 const release_date = @import("src/release_date.zig");
+const tree_facts = @import("tools/tree_facts.zig");
 
 const DEFAULT_RAM_BASE: u64 = 0x80000000;
 
@@ -104,190 +105,17 @@ fn fsblBin(
     return fbin.getOutput();
 }
 
-const Fdt = struct {
-    blob: []const u8,
-    pos: usize,
-    strings: usize,
-
-    const Event = union(enum) {
-        begin,
-        end,
-        prop: struct { name: []const u8, value: []const u8 },
-    };
-
-    fn word(self: Fdt, off: usize) !u32 {
-        if (off > self.blob.len or self.blob.len - off < 4) return error.BadFdt;
-        return std.mem.readInt(u32, self.blob[off..][0..4], .big);
-    }
-
-    fn init(blob: []const u8) !Fdt {
-        var fdt: Fdt = .{ .blob = blob, .pos = 0, .strings = 0 };
-        if (try fdt.word(0) != 0xd00dfeed) return error.BadFdt;
-        fdt.pos = try fdt.word(8);
-        fdt.strings = try fdt.word(12);
-        return fdt;
-    }
-
-    /// The next structure token, or null at the end of the tree.
-    fn next(self: *Fdt) !?Event {
-        while (true) {
-            const token = try self.word(self.pos);
-            self.pos += 4;
-            switch (token) {
-                1 => {
-                    if (self.pos > self.blob.len) return error.BadFdt;
-                    const len = std.mem.indexOfScalar(u8, self.blob[self.pos..], 0) orelse return error.BadFdt;
-                    self.pos = std.mem.alignForward(usize, self.pos + len + 1, 4);
-                    return .begin;
-                },
-                2 => return .end,
-                3 => {
-                    const len: usize = try self.word(self.pos);
-                    const name_off: usize = try self.word(self.pos + 4);
-                    self.pos += 8;
-                    if (self.pos + len > self.blob.len or self.strings + name_off >= self.blob.len) return error.BadFdt;
-                    const value = self.blob[self.pos..][0..len];
-                    self.pos = std.mem.alignForward(usize, self.pos + len, 4);
-                    return .{ .prop = .{ .name = std.mem.sliceTo(self.blob[self.strings + name_off ..], 0), .value = value } };
-                },
-                4 => {},
-                9 => return null,
-                else => return error.BadFdt,
-            }
-        }
-    }
-};
-
-fn cellOf(value: []const u8) ?u32 {
-    if (value.len < 4) return null;
-    return std.mem.readInt(u32, value[0..4], .big);
-}
-
-fn readTree(b: *std.Build, dtb: std.Build.LazyPath) []const u8 {
-    const path = switch (dtb) {
+/// Facts from the -Ddtb tree. The plain build has no tree: it keeps its FSBL
+/// and conduit's default resource cap.
+fn treeFacts(b: *std.Build, dtb: ?std.Build.LazyPath) tree_facts.Facts {
+    const lp = dtb orelse return .{ .has_fsbl = true, .resource_cap = 8 };
+    const path = switch (lp) {
         .cwd_relative => |p| p,
         else => std.process.fatal("-Ddtb must be a plain path", .{}),
     };
-    return std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(16 << 20)) catch |err|
+    const blob = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(16 << 20)) catch |err|
         std.process.fatal("cannot read {s}: {t}", .{ path, err });
-}
-
-/// True when the device tree has a `label` property naming `river-fsbl`. The
-/// plain build has no tree and keeps its FSBL.
-fn treeHasFsbl(b: *std.Build, dtb: ?std.Build.LazyPath) bool {
-    const lp = dtb orelse return true;
-    var fdt = Fdt.init(readTree(b, lp)) catch std.process.fatal("bad device tree", .{});
-    while (fdt.next() catch std.process.fatal("bad device tree", .{})) |event| switch (event) {
-        .prop => |p| if (std.mem.eql(u8, p.name, "label") and std.mem.indexOf(u8, p.value, "river-fsbl") != null) return true,
-        else => {},
-    };
-    return false;
-}
-
-const interrupt_controllers_max = 64;
-const Controller = struct { phandle: u32, cells: u32 };
-
-/// The most resources conduit lowers for one node of the tree, at least 8.
-/// It follows the rules of conduit's device tree backend.
-fn treeResourceCap(b: *std.Build, dtb: ?std.Build.LazyPath) usize {
-    const lp = dtb orelse return 8;
-    const blob = readTree(b, lp);
-    const bad = "bad device tree";
-
-    var controllers: [interrupt_controllers_max]Controller = undefined;
-    var controller_count: usize = 0;
-    var fdt = Fdt.init(blob) catch std.process.fatal(bad, .{});
-    var phandle: ?u32 = null;
-    var cells: ?u32 = null;
-    while (fdt.next() catch std.process.fatal(bad, .{})) |event| {
-        switch (event) {
-            .prop => |p| {
-                if (std.mem.eql(u8, p.name, "phandle") or std.mem.eql(u8, p.name, "linux,phandle")) phandle = cellOf(p.value);
-                if (std.mem.eql(u8, p.name, "#interrupt-cells")) cells = cellOf(p.value);
-                continue;
-            },
-            else => {},
-        }
-        if (phandle != null and cells != null and controller_count < controllers.len) {
-            controllers[controller_count] = .{ .phandle = phandle.?, .cells = cells.? };
-            controller_count += 1;
-        }
-        phandle = null;
-        cells = null;
-    }
-
-    const Inherited = struct { addr: u32 = 2, size: u32 = 1, parent: ?u32 = null };
-    var stack: [32]Inherited = undefined;
-    var depth: usize = 0;
-    var largest: usize = 8;
-    fdt = Fdt.init(blob) catch std.process.fatal(bad, .{});
-    while (fdt.next() catch std.process.fatal(bad, .{})) |event| switch (event) {
-        .end => depth -|= 1,
-        .prop => {},
-        .begin => {
-            const outer: Inherited = if (depth > 0) stack[depth - 1] else .{};
-            var child: Inherited = .{ .parent = outer.parent };
-            var own_parent: ?u32 = null;
-            var interrupts: ?[]const u8 = null;
-            var extended: ?[]const u8 = null;
-            var count: usize = 0;
-            var scan = fdt;
-            while (true) {
-                const saved = scan;
-                const next = scan.next() catch std.process.fatal(bad, .{});
-                const p = switch (next orelse break) {
-                    .prop => |p| p,
-                    else => {
-                        scan = saved;
-                        break;
-                    },
-                };
-                const eql = std.mem.eql;
-                if (eql(u8, p.name, "compatible") or eql(u8, p.name, "device_type")) {} else if (eql(u8, p.name, "clock-frequency")) {
-                    if (p.value.len >= 4) count += 1;
-                } else if (eql(u8, p.name, "#address-cells")) {
-                    child.addr = cellOf(p.value) orelse child.addr;
-                } else if (eql(u8, p.name, "#size-cells")) {
-                    child.size = cellOf(p.value) orelse child.size;
-                } else if (eql(u8, p.name, "reg")) {
-                    const stride = (outer.addr + outer.size) * 4;
-                    if (stride != 0) count += p.value.len / stride;
-                } else if (eql(u8, p.name, "ranges")) {} else if (eql(u8, p.name, "interrupt-parent")) {
-                    own_parent = cellOf(p.value);
-                } else if (eql(u8, p.name, "interrupts")) {
-                    interrupts = p.value;
-                } else if (eql(u8, p.name, "interrupts-extended")) {
-                    extended = p.value;
-                } else if (p.value.len == 0) {
-                    count += 1;
-                }
-            }
-            child.parent = own_parent orelse outer.parent;
-            if (extended) |v| {
-                var off: usize = 0;
-                while (off + 4 <= v.len) {
-                    const ph = std.mem.readInt(u32, v[off..][0..4], .big);
-                    off += 4;
-                    const stride = for (controllers[0..controller_count]) |c| {
-                        if (c.phandle == ph) break c.cells * 4;
-                    } else break;
-                    if (off + stride > v.len) break;
-                    count += 1;
-                    off += stride;
-                }
-            } else if (interrupts) |v| if (child.parent) |ph| {
-                for (controllers[0..controller_count]) |c| {
-                    if (c.phandle == ph and c.cells != 0) count += v.len / (c.cells * 4);
-                }
-            };
-            largest = @max(largest, count);
-            if (depth < stack.len) {
-                stack[depth] = child;
-                depth += 1;
-            }
-        },
-    };
-    return largest;
+    return tree_facts.scan(blob) catch std.process.fatal("bad device tree {s}", .{path});
 }
 
 const AppBuild = struct {
@@ -528,6 +356,7 @@ pub fn build(b: *std.Build) void {
     // can use a provided AML/DTB instead of generating tables purely.
     const aml_path = b.option(std.Build.LazyPath, "aml", "Path to an ACPI DSDT AML blob to embed as the firmware-provided DSDT");
     const dtb_path = b.option(std.Build.LazyPath, "dtb", "Device tree to embed: SoC params (read at comptime) + runtime override");
+    const facts = treeFacts(b, dtb_path);
 
     // Host-side device-tree reader, shared by every build-time tool that reads
     // the SoC tree (the linker-script generator and the flash-image assembler).
@@ -746,7 +575,7 @@ pub fn build(b: *std.Build) void {
     const conduit_dep = b.dependency("conduit", .{
         .target = target,
         .optimize = optimize,
-        .@"resource-cap" = treeResourceCap(b, dtb_path),
+        .@"resource-cap" = facts.resource_cap,
     });
     const conduit_mod = conduit_dep.module("conduit");
 
@@ -861,6 +690,12 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "format", .module = capsule_format_mod }},
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mkcapsule_test_mod })).step);
+    const tree_facts_test_mod = b.createModule(.{
+        .root_source_file = b.path("tools/tree_facts.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tree_facts_test_mod })).step);
     const pure_tests = [_][]const u8{
         "apps/bootmgr/menu.zig",
         "apps/common/devpath.zig",
@@ -947,7 +782,7 @@ pub fn build(b: *std.Build) void {
     const conduit_host = b.dependency("conduit", .{
         .target = b.graph.host,
         .optimize = optimize,
-        .@"resource-cap" = treeResourceCap(b, dtb_path),
+        .@"resource-cap" = facts.resource_cap,
     }).module("conduit");
 
     const fat_test_mod = b.createModule(.{
@@ -1503,7 +1338,7 @@ pub fn build(b: *std.Build) void {
     // addresses come from the SoC device tree (the shared soc module, comptime);
     // only the flash layout policy and link base are options. `zig build fsbl`.
     // A tree without a `river-fsbl` partition has no FSBL.
-    if (treeHasFsbl(b, dtb_path)) {
+    if (facts.has_fsbl) {
         const fbin = fsblBin(b, target, optimize, ld_gen, conduit_mod, soc_mod, dtb_path);
         const finstall = b.addInstallBinFile(fbin, "weir-fsbl.bin");
 
