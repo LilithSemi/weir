@@ -159,6 +159,9 @@ stop the board, so this line shows the last write.
 
 ## Test on QEMU
 
+`zig build mirage-test` runs part of these tests on Mirage. See
+[mirage-tests.md](mirage-tests.md).
+
 `zig build qemu-test` runs the scripts in `test/qemu`. `sys.script` tests the
 system commands. `disk.script`, `gpt.script` and `reset.script` need the QEMU
 `virt` device tree, and the disk scripts also need mtools and sfdisk:
