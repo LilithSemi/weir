@@ -8,6 +8,7 @@ const soc = @import("soc");
 const block = @import("../block/block.zig");
 const clint = @import("../arch/riscv/clint.zig");
 const pci = @import("../pci/pci.zig");
+const mailbox = @import("../mailbox/mailbox.zig");
 
 const virtio_blk = conduit.driver.virtio_blk;
 const block_type = 2;
@@ -37,7 +38,9 @@ pub fn init() []Disk {
     for (soc.virtio_devices) |vd| {
         const disk = &disks[count];
         disk.* = .{
-            .driver = virtio_blk.bindTransport(.{ .mmio = .{ .regs = conduit.Mmio.direct(vd.base) } }, options),
+            .driver = virtio_blk.bindTransport(.{ .mmio = .{
+                .regs = if (mailbox.enabled) mailbox.regs(vd.base) else conduit.Mmio.direct(vd.base),
+            } }, options),
             .pci_index = null,
             .base = vd.base,
         };

@@ -6,6 +6,7 @@ const conduit = @import("conduit");
 const soc = @import("soc");
 const clint = @import("../arch/riscv/clint.zig");
 const pci = @import("../pci/pci.zig");
+const mailbox = @import("../mailbox/mailbox.zig");
 
 const virtio_gpu = conduit.driver.virtio_gpu;
 const gpu_type = 16;
@@ -29,7 +30,9 @@ pub fn init() ?virtio_gpu.Display {
 fn probe() bool {
     const options: virtio_gpu.Options = .{ .now_us = clint.nowUs };
     for (soc.virtio_devices) |vd| {
-        dev = virtio_gpu.bindTransport(.{ .mmio = .{ .regs = conduit.Mmio.direct(vd.base) } }, options);
+        dev = virtio_gpu.bindTransport(.{ .mmio = .{
+            .regs = if (mailbox.enabled) mailbox.regs(vd.base) else conduit.Mmio.direct(vd.base),
+        } }, options);
         if (dev.start()) return true;
     }
     for (0..pci.functions().len) |index| {
