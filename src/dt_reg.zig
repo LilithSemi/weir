@@ -456,6 +456,14 @@ pub fn reservedNth(dtb: []const u8, index: usize) ?Region {
     return node.region();
 }
 
+/// The number of `reg` entries of child `index` of /reserved-memory. Null when
+/// the child does not exist.
+pub fn reservedTuples(dtb: []const u8, index: usize) ?usize {
+    const node = reservedReg(dtb, index) orelse return null;
+    const tuple = (node.addr_cells + node.size_cells) * cell_bytes;
+    return if (tuple == 0) 0 else node.reg.len / tuple;
+}
+
 /// The number of children of /reserved-memory that have a `reg`.
 pub fn reservedCount(dtb: []const u8) usize {
     var n: usize = 0;
@@ -552,6 +560,8 @@ test "a child of /reserved-memory gives its reg with the cells of /reserved-memo
     try testing.expectEqual(@as(usize, 1), reservedCount(dtb));
     try testing.expectEqual(@as(?Region, .{ .base = 0x81e00000, .size = 0x200000 }), reservedNth(dtb, 0));
     try testing.expectEqual(@as(?Region, null), reservedNth(dtb, 1));
+    try testing.expectEqual(@as(?usize, 1), reservedTuples(dtb, 0));
+    try testing.expectEqual(@as(?usize, null), reservedTuples(dtb, 1));
 }
 
 test "only the reserved-memory node under the root counts" {

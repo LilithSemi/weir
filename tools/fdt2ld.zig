@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         defer file.close(io);
         const fdt = try dtree.Reader.initFile(gpa, io, file);
         defer fdt.deinit();
-        fdt_bases.parse(&fdt, &bases);
+        try fdt_bases.parseOrReport(&fdt, &bases, dtb_path);
     }
 
     const script = if (std.mem.eql(u8, kind, "fsbl")) blk: {

@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
         defer file.close(io);
         const fdt = try dtree.Reader.initFile(gpa, io, file);
         defer fdt.deinit();
-        fdt_bases.parse(&fdt, &bases);
+        try fdt_bases.parseOrReport(&fdt, &bases, dtb_path);
     }
 
     const image = try std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .unlimited);

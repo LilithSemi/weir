@@ -1564,7 +1564,8 @@ fn initPages(image_base: usize, image_size: usize) void {
     inline for (soc.reserved) |r| {
         const s = r.base & ~@as(usize, 4095);
         const e = std.mem.alignForward(usize, r.base + r.size, 4096);
-        if (poolPart(s, e)) |p| _ = pages.allocAt(p.start, p.end - p.start, reserved_tag);
+        if (r.size == 0) continue;
+        if (poolPart(s, e)) |p| pages.reserveRange(p.start, p.end, reserved_tag);
     }
     // A kernel too large for the first image window loads in the pool. The
     // memory map then reports it through the pool walk.

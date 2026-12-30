@@ -280,6 +280,16 @@ pub fn TaggedAllocator(comptime free_capacity: usize, comptime tag_capacity: usi
             return true;
         }
 
+        /// Allocate the free pages of [start, end) with `tag`. Pages that are
+        /// allocated already stay as they are. Both values are page aligned.
+        pub fn reserveRange(self: *Self, start: usize, end: usize, tag: Tag) void {
+            if (self.allocAt(start, end - start, tag)) return;
+            var addr = start;
+            while (addr < end) : (addr += unit) {
+                _ = self.allocAt(addr, unit, tag);
+            }
+        }
+
         /// Free [addr, addr + size) when all of it is allocated and each tagged
         /// part of it has `owner`. A part with no tag accepts any owner.
         pub fn free(self: *Self, addr: usize, size: usize, owner: Owner) bool {
@@ -1133,6 +1143,19 @@ test "neighbours with the same tag merge and other tags stay apart" {
         .{ .start = x, .end = x + 4096, .tag = code_caller },
         .{ .start = y, .end = z + 4096, .tag = data_caller },
         .{ .start = z + 4096, .end = test_end, .tag = null },
+    });
+}
+
+test "two ranges that share a page both end up reserved with the page once" {
+    const reserved: Tag = .{ .kind = .reserved, .owner = .firmware };
+    var a = PageAllocator.init(test_base, test_end);
+    const p = page_size;
+    a.reserveRange(test_base + 4 * p, test_base + 6 * p, reserved);
+    a.reserveRange(test_base + 5 * p, test_base + 8 * p, reserved);
+    try expectWalk(&a, &.{
+        .{ .start = test_base, .end = test_base + 4 * p, .tag = null },
+        .{ .start = test_base + 4 * p, .end = test_base + 8 * p, .tag = reserved },
+        .{ .start = test_base + 8 * p, .end = test_end, .tag = null },
     });
 }
 

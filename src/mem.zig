@@ -18,7 +18,7 @@ comptime {
 comptime {
     for (soc.reserved) |r| {
         const soc_end = soc.ram_base + soc.ram_size;
-        if (r.base + r.size <= soc.ram_base or r.base >= soc_end) continue;
+        if (r.size == 0 or r.base + r.size <= soc.ram_base or r.base >= soc_end) continue;
         const start = @max(r.base, soc.ram_base) - soc.ram_base;
         const end = @min(r.base + r.size, soc_end) - soc.ram_base;
         if (layout.clash(plan(), start, end)) |part| @compileError(std.fmt.comptimePrint(

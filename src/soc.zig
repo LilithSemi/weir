@@ -1209,6 +1209,8 @@ fn reservedKept(comptime dtb: []const u8) usize {
     for (0..dt_reg.reservedCount(dtb)) |i| {
         const r = dt_reg.reservedNth(dtb, i) orelse
             @compileError("a /reserved-memory node in the device tree has a reg that does not decode");
+        if (dt_reg.reservedTuples(dtb, i).? > 1)
+            @compileError("a /reserved-memory node in the device tree has more than one reg entry");
         if (!isFramebuffer(r)) n += 1;
     }
     return n;

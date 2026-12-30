@@ -44,7 +44,8 @@ pub const Bases = struct {
     hart_count: usize = 1,
     /// The largest unit address of a `cpu@` node, plus 1.
     hart_id_limit: usize = 1,
-    /// The lowest base of a child of /reserved-memory. Null when the tree has none.
+    /// The lowest address in RAM that a child of /reserved-memory covers. Null
+    /// when no child overlaps RAM.
     reserved_low: ?u64 = null,
 };
 
@@ -78,7 +79,7 @@ const Node = struct {
 /// #size-cells per node level (a node's `reg` uses its parent's counts), so a
 /// flash node under a 1-cell bus in a 2-cell-root tree still parses. 1-cell
 /// (32-bit) and 2-cell (64-bit) trees both work.
-pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
+pub fn parse(fdt: *const dtree.Reader, out: *Bases) error{TooManyReservedRanges}!void {
     var iter = fdt.nodeIterator();
     // One entry per open node. stack[0] is the implicit root parent (holding the
     // DT default cells); sp indexes the current node. 24 levels is far more than
@@ -86,6 +87,16 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
     var stack: [24]Node = @splat(.{});
     var sp: usize = 0;
     var cpus: usize = 0;
+    // The /reserved-memory ranges wait until the walk ends, because the
+    // /memory node can come after them.
+    var ranges: [64]struct { base: u64, size: u64 } = undefined;
+    var ranges_len: usize = 0;
+    defer for (ranges[0..ranges_len]) |r| {
+        const end = r.base +| r.size;
+        if (r.size == 0 or end <= out.ram_base or r.base >= out.ram_base + out.ram_size) continue;
+        const start = @max(r.base, out.ram_base);
+        out.reserved_low = @min(out.reserved_low orelse start, start);
+    };
 
     while (iter.next() catch return) |node| {
         switch (node) {
@@ -119,8 +130,11 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
                         out.sram_base = nd.reg_base;
                         out.sram_size = nd.reg_size;
                     }
-                    if (sp >= 2 and stack[sp - 1].is_reserved)
-                        out.reserved_low = @min(out.reserved_low orelse nd.reg_base, nd.reg_base);
+                    if (sp >= 2 and stack[sp - 1].is_reserved) {
+                        if (ranges_len == ranges.len) return error.TooManyReservedRanges;
+                        ranges[ranges_len] = .{ .base = nd.reg_base, .size = nd.reg_size };
+                        ranges_len += 1;
+                    }
                 }
                 if (nd.is_partition and nd.part_is_fsbl) out.fsbl_off = nd.part_off;
                 if (nd.is_partition and nd.part_is_firmware) {
@@ -183,11 +197,20 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
 /// starts lower in RAM.
 pub fn imageEnd(bases: Bases, layout_limit: u64) u64 {
     const low = bases.reserved_low orelse return layout_limit;
-    if (low < bases.ram_base or low - bases.ram_base >= bases.ram_size) return layout_limit;
     return @min(layout_limit, low - bases.ram_base);
 }
 
-fn tileTree(gpa: std.mem.Allocator, reserved_base: ?u64) ![]u8 {
+/// `parse`, and on an error a message that names the tree.
+pub fn parseOrReport(fdt: *const dtree.Reader, out: *Bases, dtb_path: []const u8) !void {
+    parse(fdt, out) catch |err| {
+        std.debug.print("error: {s} has more /reserved-memory ranges than fdt_bases holds ({t})\n", .{ dtb_path, err });
+        return err;
+    };
+}
+
+const Range = struct { base: u64, size: u64 };
+
+fn tileTree(gpa: std.mem.Allocator, reserved: []const Range) ![]u8 {
     var b = dtree.Builder.init(gpa);
     defer b.deinit();
     try b.beginNode("");
@@ -197,14 +220,16 @@ fn tileTree(gpa: std.mem.Allocator, reserved_base: ?u64) ![]u8 {
     try b.propString("device_type", "memory");
     try b.propCells("reg", &.{ 0x4000, 0x30000000, 0, 0xd0000000 });
     try b.endNode();
-    if (reserved_base) |base| {
+    if (reserved.len > 0) {
         try b.beginNode("reserved-memory");
         try b.propU32("#address-cells", 2);
         try b.propU32("#size-cells", 2);
-        try b.beginNode("loader");
-        const reg = [_]u32{ @intCast(base >> 32), @truncate(base), 0, 0x200000 };
-        try b.propCells("reg", &reg);
-        try b.endNode();
+        for (reserved) |r| {
+            try b.beginNode("range");
+            const reg = [_]u32{ @intCast(r.base >> 32), @truncate(r.base), @intCast(r.size >> 32), @truncate(r.size) };
+            try b.propCells("reg", &reg);
+            try b.endNode();
+        }
         try b.endNode();
     }
     try b.endNode();
@@ -214,14 +239,25 @@ fn tileTree(gpa: std.mem.Allocator, reserved_base: ?u64) ![]u8 {
 fn basesOf(dtb: []const u8) !Bases {
     const rd = try dtree.Reader.initBuffer(dtb);
     var bases: Bases = .{};
-    parse(&rd, &bases);
+    try parse(&rd, &bases);
     return bases;
+}
+
+test "a tree with more reserved ranges than the table holds is an error" {
+    var ranges: [65]Range = undefined;
+    for (&ranges, 0..) |*r, i| r.* = .{ .base = 0x4000_3100_0000 + i * 0x1000, .size = 0x1000 };
+    const dtb = try tileTree(std.testing.allocator, &ranges);
+    defer std.testing.allocator.free(dtb);
+    try std.testing.expectError(error.TooManyReservedRanges, basesOf(dtb));
+    const ok = try tileTree(std.testing.allocator, ranges[0..64]);
+    defer std.testing.allocator.free(ok);
+    _ = try basesOf(ok);
 }
 
 const test_limit: u64 = 0x01ff_f000;
 
 test "with no reserved range the image ends at the layout limit" {
-    const dtb = try tileTree(std.testing.allocator, null);
+    const dtb = try tileTree(std.testing.allocator, &.{});
     defer std.testing.allocator.free(dtb);
     const bases = try basesOf(dtb);
     try std.testing.expectEqual(@as(?u64, null), bases.reserved_low);
@@ -229,18 +265,45 @@ test "with no reserved range the image ends at the layout limit" {
 }
 
 test "a reserved range below the layout limit ends the image" {
-    const dtb = try tileTree(std.testing.allocator, 0x4000_3008_0000);
+    const dtb = try tileTree(std.testing.allocator, &.{.{ .base = 0x4000_3008_0000, .size = 0x20_0000 }});
     defer std.testing.allocator.free(dtb);
     const bases = try basesOf(dtb);
     try std.testing.expectEqual(@as(?u64, 0x4000_3008_0000), bases.reserved_low);
     try std.testing.expectEqual(@as(u64, 0x8_0000), imageEnd(bases, test_limit));
 }
 
-test "a reserved range above the layout limit or outside RAM keeps the limit" {
-    const high = try tileTree(std.testing.allocator, 0x4000_3f00_0000);
+test "a reserved range above the layout limit keeps the limit" {
+    const high = try tileTree(std.testing.allocator, &.{.{ .base = 0x4000_3f00_0000, .size = 0x20_0000 }});
     defer std.testing.allocator.free(high);
     try std.testing.expectEqual(test_limit, imageEnd(try basesOf(high), test_limit));
-    const below = try tileTree(std.testing.allocator, 0x1000);
-    defer std.testing.allocator.free(below);
-    try std.testing.expectEqual(test_limit, imageEnd(try basesOf(below), test_limit));
+}
+
+test "a range outside RAM does not hide a range inside RAM" {
+    const dtb = try tileTree(std.testing.allocator, &.{
+        .{ .base = 0x1000, .size = 0x20_0000 },
+        .{ .base = 0x4000_3008_0000, .size = 0x20_0000 },
+    });
+    defer std.testing.allocator.free(dtb);
+    const bases = try basesOf(dtb);
+    try std.testing.expectEqual(@as(?u64, 0x4000_3008_0000), bases.reserved_low);
+    try std.testing.expectEqual(@as(u64, 0x8_0000), imageEnd(bases, test_limit));
+}
+
+test "a range only outside RAM or with no size is ignored" {
+    const dtb = try tileTree(std.testing.allocator, &.{
+        .{ .base = 0x1000, .size = 0x20_0000 },
+        .{ .base = 0x4000_3008_0000, .size = 0 },
+    });
+    defer std.testing.allocator.free(dtb);
+    const bases = try basesOf(dtb);
+    try std.testing.expectEqual(@as(?u64, null), bases.reserved_low);
+    try std.testing.expectEqual(test_limit, imageEnd(bases, test_limit));
+}
+
+test "a range that starts below RAM and runs into it starts at the RAM base" {
+    const dtb = try tileTree(std.testing.allocator, &.{.{ .base = 0x4000_2fff_0000, .size = 0x20_0000 }});
+    defer std.testing.allocator.free(dtb);
+    const bases = try basesOf(dtb);
+    try std.testing.expectEqual(@as(?u64, 0x4000_3000_0000), bases.reserved_low);
+    try std.testing.expectEqual(@as(u64, 0), imageEnd(bases, test_limit));
 }
