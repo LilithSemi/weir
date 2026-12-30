@@ -29,7 +29,7 @@ zig build -Ddtb=board.dtb
 
 | Option | Meaning |
 | --- | --- |
-| `-Ddtb=PATH` | Device tree. Weir reads its SoC addresses from it at compile time. |
+| `-Ddtb=PATH` | Device tree. Weir reads its SoC addresses from it at compile time. For a Tenstorrent Blackhole X280 tile, see [blackhole.md](blackhole.md). |
 | `-Daml=PATH` | ACPI DSDT AML blob to embed. |
 | `-Dpayload=PATH` | An S-mode ELF payload to embed and jump to. |
 | `-Dpe-app=PATH` | A PE32+ EFI application to embed and load. |

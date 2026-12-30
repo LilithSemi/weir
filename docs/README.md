@@ -21,4 +21,5 @@
 - [rcp.md](rcp.md) - writing and checking the block devices over JTAG with riverctl.
 - [apps.md](apps.md) - the embedded apps volume and the Weir Shell.
 - [devices.md](devices.md) - the devices Weir runs on, and their status.
+- [blackhole.md](blackhole.md) - Weir on one X280 tile of a Tenstorrent Blackhole card.
 - [glossary.md](glossary.md) - short definitions of the terms used in these docs.
