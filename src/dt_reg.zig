@@ -609,3 +609,25 @@ test "a tree with no /reserved-memory has no reserved children" {
     defer testing.allocator.free(dtb);
     try testing.expectEqual(@as(usize, 0), reservedCount(dtb));
 }
+
+test "a child of /reserved-memory with no reg is skipped" {
+    var b = conduit.dtree.Builder.init(testing.allocator);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.beginNode("reserved-memory");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.propEmpty("ranges");
+    try b.beginNode("empty");
+    try b.propEmpty("no-map");
+    try b.endNode();
+    try b.beginNode("pool@400040000000");
+    try b.propCells("reg", &.{ 0x4000, 0x40000000, 0, 0x100000 });
+    try b.endNode();
+    try b.endNode();
+    try b.endNode();
+    const dtb = try b.finish();
+    defer testing.allocator.free(dtb);
+    try testing.expectEqual(@as(usize, 1), reservedCount(dtb));
+    try testing.expectEqual(@as(?Region, .{ .base = 0x4000_4000_0000, .size = 0x100000 }), reservedNth(dtb, 0));
+}

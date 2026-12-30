@@ -162,6 +162,19 @@ pub fn panicked(ret_addr: usize) noreturn {
     unreachable;
 }
 
+/// Gives the host `failed` for a fatal S-mode trap.
+pub fn faulted(cause: usize, pc: usize, value: usize) noreturn {
+    asm volatile ("ecall"
+        :
+        : [cause] "{a0}" (cause),
+          [pc] "{a1}" (pc),
+          [value] "{a2}" (value),
+          [fid] "{a6}" (rt_abi.fid_fault),
+          [eid] "{a7}" (rt_abi.eid),
+        : .{ .memory = true });
+    unreachable;
+}
+
 fn jump() noreturn {
     csr.write("mie", 0);
     csr.clear("mstatus", mstatus_mie | mstatus_mprv);

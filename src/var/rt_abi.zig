@@ -14,6 +14,9 @@ pub const fid_capsule: usize = 3;
 /// A Weir panic on a tile with the host mailbox. a0 holds the return address of
 /// the panic. The call does not return.
 pub const fid_panic: usize = 4;
+/// A fatal S-mode trap on a tile with the host mailbox. a0 holds scause, a1
+/// sepc and a2 stval. The call does not return.
+pub const fid_fault: usize = 5;
 
 pub const max_name_units = 256;
 pub const max_data_len = 32 * 1024;

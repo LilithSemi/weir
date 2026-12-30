@@ -243,6 +243,7 @@ fn probe(eid: usize) usize {
 /// gives load and store access faults back to S-mode.
 fn vendor(fid: usize, args: [6]usize) Ret {
     if (mailbox.enabled and fid == rt_abi.fid_panic) mailbox.fail(csr.read("mhartid"), 0, args[0], 0);
+    if (mailbox.enabled and fid == rt_abi.fid_fault) mailbox.fail(csr.read("mhartid"), args[0], args[1], args[2]);
     return switch (fid) {
         rt_abi.fid_call => vars.call(args[0]),
         rt_abi.fid_image_returned => {

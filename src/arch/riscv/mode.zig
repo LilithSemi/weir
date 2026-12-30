@@ -5,6 +5,7 @@ const cpu = @import("cpu.zig");
 const clint = @import("clint.zig");
 const console = @import("../../console/console.zig");
 const mem = @import("../../mem.zig");
+const mailbox = @import("../../mailbox/mailbox.zig");
 const soc = @import("soc");
 const std = @import("std");
 const image_ctx = @import("../../uefi/image_ctx.zig");
@@ -85,6 +86,16 @@ export fn weirStrapReport() callconv(.c) noreturn {
     const scause = csr.read("scause");
     const sepc = csr.read("sepc");
     const stval = csr.read("stval");
+    if (mailbox.enabled) {
+        var buf: [128]u8 = undefined;
+        const line = std.fmt.bufPrint(
+            &buf,
+            "\n[weir] unhandled S-mode trap: scause={x} sepc={x} stval={x}\n",
+            .{ scause, sepc, stval },
+        ) catch unreachable;
+        mailbox.writeIfRoom(line);
+        mailbox.faulted(scause, sepc, stval);
+    }
     console.out.print(
         "\n[weir] unhandled S-mode trap: scause={x} sepc={x} stval={x}\n",
         .{ scause, sepc, stval },

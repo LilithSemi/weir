@@ -95,8 +95,8 @@ Weir writes no PLIC register.
 
 Weir reads each child of `/reserved-memory` at compile time:
 
-- A child must have exactly one `reg` entry. If it has more or fewer, the build
-  stops.
+- A child with no `reg` is skipped without a message. A child with more than
+  one `reg` entry stops the build.
 - Weir skips a range of size 0.
 - A range that starts below RAM starts at the RAM base instead. The link check
   ignores a range that is fully outside RAM.
@@ -125,8 +125,7 @@ loader code is there.
 ## Card runs
 
 A card run uses the Mirage `tt-bh-x280` machine on the card host. The card
-host is shared, so each run needs approval and goes through the Mirage work
-session.
+host is shared, so each run needs approval from the owner of the card host.
 
 Weir has no card test step now. A card test step can use
 `tt_bh_x280.Runner` of the Mirage `mirage-machine` module later.

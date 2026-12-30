@@ -15,7 +15,8 @@ zig build qemu       # boot under qemu-system-riscv64 -machine virt
 - `weir-firmware.elf` - the linked firmware, for debugging.
 - `weir-firmware.bin` - the flat image for QEMU `-bios`.
 - `weir-firmware-packed.bin` - the flat image with the header the FSBL reads.
-- `weir-fsbl.bin` - the first-stage boot loader.
+- `weir-fsbl.bin` - the first-stage boot loader. The build makes it only when
+  the tree has a `river-fsbl` partition.
 
 To run these on QEMU or write them to a board, see [flashing.md](flashing.md).
 
