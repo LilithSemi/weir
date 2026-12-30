@@ -32,8 +32,8 @@ const matchers = [_]conduit.Matcher{
     // A native SD/MMC host, or a virtio-mmio transport (QEMU). Both are the
     // `.block` class; storage.zig picks the driver by the matched compatible.
     .{ .class = .block, .dt_compatible = &.{ "harbor,sd-host", "harbor,sd-host-emmc", "harbor,sdhci", "harbor,sdio", "virtio,mmio" } },
-    // The external interrupt controller (PLIC), for the ACPI MADT.
-    .{ .class = .intc, .dt_compatible = &.{ "riscv,plic0", "sifive,plic-1.0.0" } },
+    // The external interrupt controller (PLIC or APLIC), for the ACPI MADT and DSDT.
+    .{ .class = .intc, .dt_compatible = &.{ "riscv,plic0", "sifive,plic-1.0.0", "riscv,aplic" } },
     // A Harbor SPI master. On creek it carries an SD card in SPI mode (PmodSD).
     // storage.zig probes it for a card when there is no native SD host.
     .{ .class = .spi, .dt_compatible = &.{ "harbor,spi", "midstall,harbor-spi" } },
@@ -575,7 +575,7 @@ const tpm_mmio = firstMmio(.tpm);
 pub const tpm_present: bool = tpm_mmio != null;
 pub const tpm_base: usize = if (tpm_mmio) |r| @intCast(r.base) else 0x04000000;
 
-// The PLIC (external interrupt controller), used to build the ACPI MADT.
+// The PLIC record of the MADT uses this value only. On an AIA tree it is the first APLIC.
 const plic_mmio = firstMmio(.intc);
 pub const plic_base: usize = if (plic_mmio) |r| @intCast(r.base) else 0x0c000000;
 pub const plic_size: usize = if (plic_mmio) |r| @intCast(r.size) else 0x0400_0000;

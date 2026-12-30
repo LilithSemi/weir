@@ -1045,6 +1045,16 @@ pub fn build(b: *std.Build) void {
     const fault_esp_img = imageOnlyEsp(b, target, "fault_kernel", "test/qemu/fault_kernel.zig");
     const aia_esp_img = imageOnlyEsp(b, target, "aia_kernel", "test/qemu/aia_kernel.zig");
     const cppc_esp_img = imageOnlyEsp(b, target, "cppc_kernel", "test/qemu/cppc_kernel.zig");
+    // acpi_aia.script: the ACPI reader alone on an ESP, as the default boot file.
+    const acpi_aia_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v ACPIAIA :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/BOOTRISCV64.EFI",
+    });
+    const acpi_aia_img = acpi_aia_disk.addOutputFileArg("acpi_aia.img");
+    acpi_aia_disk.addFileArg(app_build.efi(b, "acpi_aia", b.path("test/qemu/acpi_aia.zig")));
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
@@ -1053,6 +1063,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "smp.script", .image = smp_esp_img },
         .{ .name = "fault.script", .image = fault_esp_img },
         .{ .name = "aia.script", .image = aia_esp_img },
+        .{ .name = "acpi_aia.script", .image = acpi_aia_img },
         .{ .name = "cppc.script", .image = cppc_esp_img },
     };
 
@@ -1106,7 +1117,7 @@ pub fn build(b: *std.Build) void {
     setup_pack.addFileArg(app_build.efi(b, "vartest", b.path("apps/vartest/main.zig")));
     const setup_bin = testFirmware(b, mod, main_ld, "weir-setup-test", setup_apps, .{});
     const var_scripts = [_][]const u8{ "vartest.script", "os_indications.script", "boot_options.script", "app_entries.script", "hotkey.script", "timeout.script", "bootmgr.script", "fwsetup.script", "fwsetup_gpu.script", "capsule.script", "capsule_disk.script" };
-    // A tree with an APLIC runs aia.script and no other script.
+    // A tree with an APLIC runs the AIA scripts and no other script.
     const aia_tree = if (dtb_path) |p| switch (p) {
         .cwd_relative => |path| blk: {
             const bytes = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(16 << 20)) catch |err|
@@ -1115,6 +1126,7 @@ pub fn build(b: *std.Build) void {
         },
         else => false,
     } else false;
+    const aia_scripts = [_][]const u8{ "aia.script", "acpi_aia.script" };
 
     {
         var script_dir = b.root.root_dir.handle.openDir(b.graph.io, "test/qemu", .{ .iterate = true }) catch |err|
@@ -1132,7 +1144,10 @@ pub fn build(b: *std.Build) void {
             }
         }.lessThan);
         for (names.items) |name| {
-            if (std.mem.eql(u8, name, "aia.script") != aia_tree) continue;
+            const is_aia = for (aia_scripts) |s| {
+                if (std.mem.eql(u8, name, s)) break true;
+            } else false;
+            if (is_aia != aia_tree) continue;
             const uses_vars = for (var_scripts) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
@@ -1197,6 +1212,7 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, name, "pcigpu.script")) run_script.addArgs(&.{ "-device", "virtio-gpu-pci" });
             if (std.mem.eql(u8, name, "smp.script")) run_script.addArgs(&.{ "-smp", "2" });
             if (std.mem.eql(u8, name, "aia.script")) run_script.addArgs(&.{ "-machine", "virt,aia=aplic-imsic", "-cpu", "rv64,smaia=true,ssaia=true,smstateen=true" });
+            if (std.mem.eql(u8, name, "acpi_aia.script")) run_script.addArgs(&.{ "-machine", "virt,aia=aplic-imsic,acpi=off", "-cpu", "rv64,smaia=true,ssaia=true,smstateen=true", "-smp", "2" });
             if (std.mem.eql(u8, name, "pci.script") or std.mem.eql(u8, name, "pci_guard.script")) {
                 run_script.addArg("-drive");
                 run_script.addPrefixedFileArg("format=raw,if=none,id=pcidisk,readonly=on,file=", fat_img);

@@ -23,7 +23,8 @@ lays a minimum set into a static buffer and stamps every checksum:
   the SSDT and the BGRT.
 - FADT, hardware-reduced, whose `X_DSDT` points at the DSDT. It claims ACPI 6.6,
   the first revision that defines the RISC-V MADT structures below.
-- MADT, one RINTC per hart plus the PLIC structure.
+- MADT, one RINTC per hart plus the PLIC structure, or the IMSIC and APLIC
+  structures on a tree with an AIA (see AIA below).
 - RHCT, the hart timebase, ISA string and MMU type.
 - PPTT, one package with a node for each hart. Each hart node names its own L1
   instruction and data caches when the cpu nodes of the device tree give them.
@@ -84,3 +85,23 @@ can extend the measured-boot chain Weir started.
 ## Identity
 
 Weir stamps the tables with the OEM ID `MIDSTL` and the OEM table ID `WEIR`.
+
+## AIA
+
+When the device tree has a supervisor-level IMSIC, the MADT describes the AIA
+and has no PLIC structure:
+
+- Each RINTC gives the address and size of the supervisor interrupt file of its
+  hart. The external interrupt controller ID is 0.
+- One IMSIC structure gives the interrupt identities and the hart and guest
+  index bits.
+- One APLIC structure gives the supervisor-level APLIC domain, with GSI base 0.
+
+The DSDT has a RSCV0002 device with `_GSB` 0 for the supervisor-level APLIC.
+The IMSIC nodes and the machine-level AIA nodes get no device. A device
+interrupt is its APLIC source number, so its GSI is that number.
+
+The build stops with an error when the tree has more than one
+supervisor-level APLIC, when that APLIC does not send its MSIs to the
+supervisor-level IMSIC, when an IMSIC has no `riscv,num-ids`, or when a hart
+is not in the `interrupts-extended` of the supervisor-level IMSIC.

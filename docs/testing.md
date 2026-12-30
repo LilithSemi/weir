@@ -227,3 +227,15 @@ See [debugging.md](debugging.md) for how to chase such a failure on hardware.
 - `zig build qemu` boots the firmware.
 - A change to the FSBL, the DDR path, the flash copy, the console, or any MMIO
   access gets a boot on the reference hardware.
+
+## AIA scripts
+
+`aia.script` and `acpi_aia.script` run only with a tree that has an APLIC, and
+the other scripts do not run with that tree. Make the tree with QEMU and give
+it with `-Ddtb`:
+
+```sh
+qemu-system-riscv64 -machine virt,aia=aplic-imsic,dumpdtb=aia.dtb \
+  -cpu rv64,smaia=true,ssaia=true,smstateen=true -smp 2 -m 2G
+zig build qemu-test -Ddtb=aia.dtb
+```

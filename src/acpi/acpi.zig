@@ -53,9 +53,54 @@ const plic_contexts_arr: [soc.plic_contexts.len]madt.Context = blk: {
     break :blk arr;
 };
 
+// The AIA of the tree, when it has a supervisor IMSIC. The MADT then has the
+// IMSIC and APLIC records and no PLIC record.
+const madt_aia: ?madt.Aia = blk: {
+    if (soc.aia == null) break :blk null;
+    const info = &soc.aia.?;
+    const s = info.supervisorImsic() orelse break :blk null;
+    const aplic = info.supervisorAplic() catch |e|
+        @compileError("the supervisor APLIC of the tree: " ++ @errorName(e));
+    break :blk .{
+        .imsic = .{
+            .base = s.base,
+            .num_ids = @intCast(s.num_ids),
+            .num_guest_ids = @intCast(s.num_guest_ids),
+            .guest_index_bits = @intCast(s.guest_index_bits),
+            .hart_index_bits = @intCast(s.hartIndexBits()),
+            .group_index_shift = @intCast(s.group_index_shift),
+        },
+        .aplic = if (aplic) |a| .{
+            .num_sources = @intCast(a.num_sources),
+            .base = a.base,
+            .size = @intCast(a.size),
+        } else null,
+    };
+};
+
+const madt_controller: madt.Controller = if (madt_aia) |a| .{ .aia = a } else .{ .plic = .{
+    .id = plic_id,
+    .hw_id = plic_hw_id,
+    .num_irqs = @intCast(soc.plic_ndev),
+    .max_priority = plic_max_priority,
+    .size = @intCast(soc.plic_size),
+    .base = soc.plic_base,
+    .gsi_base = plic_gsi_base,
+} };
+
+fn imsicIndex(comptime hart: u64) u32 {
+    if (madt_aia == null) return 0;
+    const info = &soc.aia.?;
+    return info.hartIndex(info.supervisorImsic().?, hart) orelse @compileError(std.fmt.comptimePrint(
+        "hart {d} is not in the interrupts-extended of the supervisor IMSIC",
+        .{hart},
+    ));
+}
+
 // One RINTC per hart, each naming the PLIC context that drives that hart's
-// supervisor external interrupt. Weir owns the machine context, so it is never
-// named here. Both the hart list and the context list come from the device
+// supervisor external interrupt. On an AIA tree the RINTC instead gives the
+// supervisor IMSIC file of the hart, and names no PLIC context. Weir owns the
+// machine context, so it is never named here. Both the hart list and the context list come from the device
 // tree, so they describe the interrupt wiring the SoC really has.
 const madt_harts: [soc.hart_count]madt.Hart = blk: {
     var arr: [soc.hart_count]madt.Hart = undefined;
@@ -63,6 +108,7 @@ const madt_harts: [soc.hart_count]madt.Hart = blk: {
         .hart_id = hart,
         .uid = @intCast(i),
         .context = madt.supervisorContext(&plic_contexts_arr, hart),
+        .imsic_index = imsicIndex(hart),
     };
     break :blk arr;
 };
@@ -76,16 +122,6 @@ const rhct_uids: [soc.hart_count]u32 = blk: {
 };
 
 const cppc_values = cppc.fromClock(if (board.info.cpu) |c| c.clock_hz else 0, soc.timebase_hz);
-
-const madt_controller: madt.Controller = .{ .plic = .{
-    .id = plic_id,
-    .hw_id = plic_hw_id,
-    .num_irqs = @intCast(soc.plic_ndev),
-    .max_priority = plic_max_priority,
-    .size = @intCast(soc.plic_size),
-    .base = soc.plic_base,
-    .gsi_base = plic_gsi_base,
-} };
 
 var madt_buf: [madt.bodyLen(soc.hart_count, madt_controller)]u8 = undefined;
 
@@ -137,6 +173,13 @@ fn addIrqs(m: *const conduit.Match, irqs: *[8]u32) usize {
     return qi;
 }
 
+/// An IMSIC, and an AIA node that the OS must not see, get no DSDT device.
+fn dsdtHides(m: *const conduit.Match) bool {
+    const info = soc.aia orelse return false;
+    const r = m.mmio() orelse return false;
+    return info.dsdtHides(@intCast(r.base));
+}
+
 /// Translate the device tree into the DSDT AML body when the platform supplies
 /// none. Well-known RISC-V devices use their native ACPI HID so the kernel binds
 /// them directly: the interrupt controller (RSCV0001 PLIC / RSCV0002 APLIC, with
@@ -149,6 +192,7 @@ fn buildDsdt() []u8 {
     for ([_]conduit.Class{ .intc, .uart, .block }) |class| {
         var it = conduit.discover.ofClass(soc.devices, class);
         while (it.next()) |m| {
+            if (dsdtHides(m)) continue;
             if (n >= max_dsdt_devs) break;
 
             var mi: usize = 0;
@@ -289,14 +333,11 @@ fn build(dsdt: ?[]const u8) !void {
     console.out.print("[acpi] RSDP @ {x}\n", .{rsdp_phys}) catch {};
     console.out.print("[acpi] XSDT @ {x}, FADT @ {x}\n", .{ xsdt_phys, fadt_phys }) catch {};
     console.out.print(
-        "[acpi] MADT @ {x}, RHCT @ {x}, SPCR @ {x} (16550 @ {x}, PLIC @ {x})\n",
-        .{ madt_phys, rhct_phys, spcr_phys, soc.uart_base, soc.plic_base },
+        "[acpi] MADT @ {x}, RHCT @ {x}, SPCR @ {x} (16550 @ {x})\n",
+        .{ madt_phys, rhct_phys, spcr_phys, soc.uart_base },
     ) catch {};
     console.out.print("[acpi] PPTT @ {x}, {d} byte(s)\n", .{ pptt_phys, pptt.len }) catch {};
-    console.out.print(
-        "[acpi] MADT: {d} hart(s), PLIC {d} sources, GSI base {d}, S-context {?d}\n",
-        .{ madt_harts.len, soc.plic_ndev, plic_gsi_base, madt_harts[0].context },
-    ) catch {};
+    reportMadt();
 
     if (dsdt) |d| {
         // The AML blob is itself an SDT: signature[4], length at offset 4.
@@ -314,6 +355,22 @@ fn build(dsdt: ?[]const u8) !void {
     }
 
     reportChecksums(rsdp_phys, xsdt_phys, fadt_phys);
+}
+
+fn reportMadt() void {
+    switch (madt_controller) {
+        .plic => |p| console.out.print(
+            "[acpi] MADT: {d} hart(s), PLIC @ {x}, {d} sources, GSI base {d}, S-context {?d}\n",
+            .{ madt_harts.len, p.base, p.num_irqs, p.gsi_base, madt_harts[0].context },
+        ) catch {},
+        .aia => |a| if (a.aplic) |ap| console.out.print(
+            "[acpi] MADT: {d} hart(s), IMSIC @ {x}, APLIC @ {x}, {d} sources, GSI base {d}\n",
+            .{ madt_harts.len, a.imsic.base, ap.base, ap.num_sources, ap.gsi_base },
+        ) catch {} else console.out.print(
+            "[acpi] MADT: {d} hart(s), IMSIC @ {x}, no APLIC\n",
+            .{ madt_harts.len, a.imsic.base },
+        ) catch {},
+    }
 }
 
 fn toTablesCache(cache: ?soc.Cache) ?tables.Cache {
