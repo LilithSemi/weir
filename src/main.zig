@@ -47,8 +47,15 @@ const rcp = if (config.rcp) @import("rcp/rcp.zig") else struct {};
 pub const panic = std.debug.FullPanic(panicHandler);
 
 fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
+    if (mailbox.enabled) {
+        // The line goes out only when it fits, so a full ring cannot turn the panic into a stop.
+        var buf: [192]u8 = undefined;
+        const text = msg[0..@min(msg.len, 128)];
+        const line = std.fmt.bufPrint(&buf, "\n[weir] PANIC: {s} (ra={?x})\n", .{ text, ret_addr }) catch unreachable;
+        mailbox.writeIfRoom(line);
+        mailbox.panicked(ret_addr orelse 0);
+    }
     console.out.print("\n[weir] PANIC: {s} (ra={?x})\n", .{ msg, ret_addr }) catch {};
-    if (mailbox.enabled) mailbox.panicked(ret_addr orelse 0);
     cpu.halt();
 }
 

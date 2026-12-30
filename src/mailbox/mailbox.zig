@@ -155,7 +155,7 @@ fn stopped() noreturn {
 pub fn panicked(ret_addr: usize) noreturn {
     asm volatile ("ecall"
         :
-        : [ra] "{a0}" (ret_addr),
+        : [ret] "{a0}" (ret_addr),
           [fid] "{a6}" (rt_abi.fid_panic),
           [eid] "{a7}" (rt_abi.eid),
         : .{ .memory = true });

@@ -607,13 +607,15 @@ fn reportBusError() void {
 const fatal_format = "\n[weir] unhandled trap: mcause={x} mepc={x} mtval={x}\n";
 
 fn reportFatal(mcause: usize) noreturn {
+    const mepc = csr.read("mepc");
+    const mtval = csr.read("mtval");
     if (mailbox.enabled) {
         // The line goes out only when it fits, so a full ring cannot hold the hart.
         var buf: [128]u8 = undefined;
-        const line = std.fmt.bufPrint(&buf, fatal_format, .{ mcause, csr.read("mepc"), csr.read("mtval") }) catch unreachable;
+        const line = std.fmt.bufPrint(&buf, fatal_format, .{ mcause, mepc, mtval }) catch unreachable;
         mailbox.writeIfRoom(line);
-        mailbox.fail(csr.read("mhartid"), mcause, csr.read("mepc"), csr.read("mtval"));
+        mailbox.fail(csr.read("mhartid"), mcause, mepc, mtval);
     }
-    console.out.print(fatal_format, .{ mcause, csr.read("mepc"), csr.read("mtval") }) catch {};
+    console.out.print(fatal_format, .{ mcause, mepc, mtval }) catch {};
     cpu.halt();
 }

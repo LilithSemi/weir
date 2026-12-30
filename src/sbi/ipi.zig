@@ -38,6 +38,7 @@ pub fn send(target: usize, ops: u32) void {
 pub fn sendSync(self: usize, target: usize, ops: u32) void {
     send(target, ops);
     while (@atomicLoad(u32, &pending[target], .acquire) & ops != 0) {
+        if (mailbox.enabled) mailbox.checkStop(self);
         _ = run(self, ~SOFT);
     }
 }
