@@ -44,6 +44,8 @@ pub const Bases = struct {
     hart_count: usize = 1,
     /// The largest unit address of a `cpu@` node, plus 1.
     hart_id_limit: usize = 1,
+    /// The lowest base of a child of /reserved-memory. Null when the tree has none.
+    reserved_low: ?u64 = null,
 };
 
 /// Per-node state gathered while descending the tree. A node's `reg` is decoded
@@ -66,6 +68,8 @@ const Node = struct {
     part_size: u64 = 0,
     part_is_fsbl: bool = false,
     part_is_firmware: bool = false,
+    /// The node is /reserved-memory, the parent of reserved ranges.
+    is_reserved: bool = false,
 };
 
 /// Fill `out` in one pass over the tree: the DRAM /memory base and size, the
@@ -97,6 +101,7 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
                     .is_mem = std.mem.startsWith(u8, bn.name, "memory") and
                         (bn.name.len == 6 or bn.name[6] == '@'),
                     .is_partition = std.mem.startsWith(u8, bn.name, "partition@"),
+                    .is_reserved = sp == 2 and std.mem.eql(u8, bn.name, "reserved-memory"),
                 };
             },
             .end => {
@@ -114,6 +119,8 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
                         out.sram_base = nd.reg_base;
                         out.sram_size = nd.reg_size;
                     }
+                    if (sp >= 2 and stack[sp - 1].is_reserved)
+                        out.reserved_low = @min(out.reserved_low orelse nd.reg_base, nd.reg_base);
                 }
                 if (nd.is_partition and nd.part_is_fsbl) out.fsbl_off = nd.part_off;
                 if (nd.is_partition and nd.part_is_firmware) {
@@ -169,4 +176,71 @@ pub fn parse(fdt: *const dtree.Reader, out: *Bases) void {
             },
         }
     }
+}
+
+/// The end of the firmware image and its stacks, as an offset from the RAM
+/// base. It is `layout_limit`, or the lowest reserved range when that range
+/// starts lower in RAM.
+pub fn imageEnd(bases: Bases, layout_limit: u64) u64 {
+    const low = bases.reserved_low orelse return layout_limit;
+    if (low < bases.ram_base or low - bases.ram_base >= bases.ram_size) return layout_limit;
+    return @min(layout_limit, low - bases.ram_base);
+}
+
+fn tileTree(gpa: std.mem.Allocator, reserved_base: ?u64) ![]u8 {
+    var b = dtree.Builder.init(gpa);
+    defer b.deinit();
+    try b.beginNode("");
+    try b.propU32("#address-cells", 2);
+    try b.propU32("#size-cells", 2);
+    try b.beginNode("memory@400030000000");
+    try b.propString("device_type", "memory");
+    try b.propCells("reg", &.{ 0x4000, 0x30000000, 0, 0xd0000000 });
+    try b.endNode();
+    if (reserved_base) |base| {
+        try b.beginNode("reserved-memory");
+        try b.propU32("#address-cells", 2);
+        try b.propU32("#size-cells", 2);
+        try b.beginNode("loader");
+        const reg = [_]u32{ @intCast(base >> 32), @truncate(base), 0, 0x200000 };
+        try b.propCells("reg", &reg);
+        try b.endNode();
+        try b.endNode();
+    }
+    try b.endNode();
+    return b.finish();
+}
+
+fn basesOf(dtb: []const u8) !Bases {
+    const rd = try dtree.Reader.initBuffer(dtb);
+    var bases: Bases = .{};
+    parse(&rd, &bases);
+    return bases;
+}
+
+const test_limit: u64 = 0x01ff_f000;
+
+test "with no reserved range the image ends at the layout limit" {
+    const dtb = try tileTree(std.testing.allocator, null);
+    defer std.testing.allocator.free(dtb);
+    const bases = try basesOf(dtb);
+    try std.testing.expectEqual(@as(?u64, null), bases.reserved_low);
+    try std.testing.expectEqual(test_limit, imageEnd(bases, test_limit));
+}
+
+test "a reserved range below the layout limit ends the image" {
+    const dtb = try tileTree(std.testing.allocator, 0x4000_3008_0000);
+    defer std.testing.allocator.free(dtb);
+    const bases = try basesOf(dtb);
+    try std.testing.expectEqual(@as(?u64, 0x4000_3008_0000), bases.reserved_low);
+    try std.testing.expectEqual(@as(u64, 0x8_0000), imageEnd(bases, test_limit));
+}
+
+test "a reserved range above the layout limit or outside RAM keeps the limit" {
+    const high = try tileTree(std.testing.allocator, 0x4000_3f00_0000);
+    defer std.testing.allocator.free(high);
+    try std.testing.expectEqual(test_limit, imageEnd(try basesOf(high), test_limit));
+    const below = try tileTree(std.testing.allocator, 0x1000);
+    defer std.testing.allocator.free(below);
+    try std.testing.expectEqual(test_limit, imageEnd(try basesOf(below), test_limit));
 }

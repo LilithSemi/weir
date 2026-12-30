@@ -66,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
         });
     } else blk: {
         const selftest = std.mem.eql(u8, kind, "main-rt-selftest");
-        const limit = layout.compute(bases.ram_size, bases.hart_count).imageLimit();
+        const limit = fdt_bases.imageEnd(bases, layout.compute(bases.ram_size, bases.hart_count).imageLimit());
         const stacks = layout.bootStacks(bases.ram_size, bases.hart_id_limit);
         break :blk try std.fmt.allocPrint(gpa, main_template, .{
             bases.ram_base, stacks, if (selftest) selftest_sections else "", limit,

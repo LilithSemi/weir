@@ -96,6 +96,22 @@ pub fn bootStacks(ram_size: u64, hart_id_limit: usize) usize {
     return @min(@max(hart_id_limit, 1), max_harts);
 }
 
+/// A part of the layout that a reserved range must keep out of.
+pub const Clash = enum { low, staging, initrd };
+
+/// The part of `l` that the range [start, end) overlaps, or null. The values
+/// are offsets from the RAM base. The low part holds the firmware, the first
+/// image and the ACPI pool. It ends where the page pool starts, or at the
+/// staging buffer of the small layout.
+pub fn clash(l: Layout, start: u64, end: u64) ?Clash {
+    std.debug.assert(start < end);
+    const low_end = l.page_pool orelse l.staging;
+    if (start < low_end) return .low;
+    if (start < l.staging + l.staging_size and l.staging < end) return .staging;
+    if (l.initrd_size > 0 and start < l.initrd + l.initrd_size and l.initrd < end) return .initrd;
+    return null;
+}
+
 const testing = std.testing;
 
 test "the large layout keeps the fixed offsets" {
@@ -172,4 +188,29 @@ test "the boot stacks follow the largest hart ID in the small layout only" {
     try testing.expectEqual(@as(usize, 1), bootStacks(32 * mib, 0));
     try testing.expectEqual(@as(usize, 4), bootStacks(32 * mib, 4));
     try testing.expectEqual(@as(usize, 8), bootStacks(32 * mib, 100));
+}
+
+test "a reserved range above the low part and the staging buffers does not clash" {
+    const l = compute(0xd000_0000, 4);
+    try testing.expectEqual(@as(?Clash, null), clash(l, 240 * mib, 242 * mib));
+    try testing.expectEqual(@as(?Clash, null), clash(l, 160 * mib, 161 * mib));
+}
+
+test "a reserved range below the page pool clashes with the low part" {
+    const l = compute(0xd000_0000, 4);
+    try testing.expectEqual(@as(?Clash, .low), clash(l, 32 * mib, 33 * mib));
+    try testing.expectEqual(@as(?Clash, .low), clash(l, 63 * mib, 65 * mib));
+}
+
+test "a reserved range in a staging buffer clashes with it" {
+    const l = compute(0xd000_0000, 4);
+    try testing.expectEqual(@as(?Clash, .staging), clash(l, 100 * mib, 102 * mib));
+    try testing.expectEqual(@as(?Clash, .staging), clash(l, 159 * mib, 161 * mib));
+    try testing.expectEqual(@as(?Clash, .initrd), clash(l, 600 * mib, 601 * mib));
+}
+
+test "the low part of the small layout ends at its staging buffer" {
+    const l = compute(32 * mib, 1);
+    try testing.expectEqual(@as(?Clash, .low), clash(l, 8 * mib, 9 * mib));
+    try testing.expectEqual(@as(?Clash, .staging), clash(l, 20 * mib, 21 * mib));
 }

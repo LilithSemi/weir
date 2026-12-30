@@ -203,6 +203,7 @@ var first_image: Region = .{ .start = 0, .end = 0 };
 
 const image_tag: page_alloc.Tag = .{ .kind = .loader_code, .owner = .firmware };
 const boot_data_tag: page_alloc.Tag = .{ .kind = .boot_services_data, .owner = .firmware };
+const reserved_tag: page_alloc.Tag = .{ .kind = .reserved, .owner = .firmware };
 
 /// The page pool base for a first image that ends at `image_end`. The small
 /// layout has no fixed base. There the pool starts after the image, 2 MiB aligned.
@@ -1558,6 +1559,13 @@ fn initPages(image_base: usize, image_size: usize) void {
     // boot services data: the OS can reclaim it once the stub has copied it.
     pages = .init(page_pool_base, RAM_END);
     pool = .init(&pages);
+    // The /reserved-memory ranges are reserved memory in the map. They go
+    // first, so a first image over one of them halts below.
+    inline for (soc.reserved) |r| {
+        const s = r.base & ~@as(usize, 4095);
+        const e = std.mem.alignForward(usize, r.base + r.size, 4096);
+        if (poolPart(s, e)) |p| _ = pages.allocAt(p.start, p.end - p.start, reserved_tag);
+    }
     // A kernel too large for the first image window loads in the pool. The
     // memory map then reports it through the pool walk.
     if (poolPart(first_image.start, first_image.end)) |p| {

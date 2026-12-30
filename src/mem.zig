@@ -5,6 +5,7 @@
 //! generator reads the same tree and uses the same layout.zig, so the link
 //! checks and the firmware agree.
 
+const std = @import("std");
 const soc = @import("soc");
 const layout = @import("layout.zig");
 const boot_handoff = @import("boot_handoff.zig");
@@ -12,6 +13,19 @@ const boot_handoff = @import("boot_handoff.zig");
 comptime {
     if (soc.ram_size < layout.min_ram)
         @compileError("Weir needs at least 16 MiB of RAM. The /memory node of the device tree gives less.");
+}
+
+comptime {
+    for (soc.reserved) |r| {
+        const soc_end = soc.ram_base + soc.ram_size;
+        if (r.base + r.size <= soc.ram_base or r.base >= soc_end) continue;
+        const start = @max(r.base, soc.ram_base) - soc.ram_base;
+        const end = @min(r.base + r.size, soc_end) - soc.ram_base;
+        if (layout.clash(plan(), start, end)) |part| @compileError(std.fmt.comptimePrint(
+            "the /reserved-memory range at 0x{x} overlaps the {t} part of the Weir memory layout",
+            .{ r.base, part },
+        ));
+    }
 }
 
 fn plan() layout.Layout {
