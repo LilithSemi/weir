@@ -67,9 +67,9 @@ pub fn check(r: Record, tree_size: u64) ?Reason {
 /// Copies the record and checks the copy. Call it one time, after the .bss
 /// clear and before any read of the record.
 pub fn take(ram_base: usize, tree_size: u64, hart_count: usize) ?Reason {
-    const copy: Record = record(ram_base, tree_size, hart_count).*;
-    if (check(copy, tree_size)) |reason| return reason;
-    taken = copy;
+    const snapshot: Record = record(ram_base, tree_size, hart_count).*;
+    if (check(snapshot, tree_size)) |reason| return reason;
+    taken = snapshot;
     return null;
 }
 
@@ -83,6 +83,11 @@ pub fn fsblPcr0() ?[32]u8 {
 pub fn fsblRamSize() ?u64 {
     const r = taken orelse return null;
     return r.ram_size;
+}
+
+/// The copy of the record, or null with no good record.
+pub fn copy() ?Record {
+    return taken;
 }
 
 /// Offset of the dma region from the RAM base. The FSBL keeps the manifest

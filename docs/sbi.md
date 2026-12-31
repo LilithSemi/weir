@@ -78,7 +78,8 @@ The call returns one of these SBI values:
 | `SBI_ERR_NOT_SUPPORTED` | The board has no variable store |
 | `SBI_ERR_DENIED` | Another call is running |
 
-`probe_extension` reports the extension only when the board has a store.
+`probe_extension` reports the extension when the board has a store or Albion
+reports.
 
 The request block is the `Request` struct in `src/var/rt_abi.zig`. S-mode and
 M-mode share this layout.
@@ -121,8 +122,8 @@ When it accepts the call, the call does not return. Else the call returns
 `SBI_ERR_DENIED` and M-mode changes nothing. After a denied call from
 `runFirst`, Weir asks for a shutdown.
 
-`probe_extension` gives `vars.supported()` for this EID, so it reports the
-extension only when the board has a variable store. FID 1 works also when the
+`probe_extension` reports the extension only when the board has a variable
+store or Albion reports. FID 1 works also when the
 probe reports 0. Only Weir's own S-mode code makes the call, and it does not
 probe first.
 

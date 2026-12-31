@@ -21,6 +21,7 @@ const mode = @import("../arch/riscv/mode.zig");
 const soc = @import("soc");
 const board = @import("../board.zig");
 const cppc = @import("cppc.zig");
+const reports = @import("reports.zig");
 
 // Extension IDs.
 const EID_LEGACY_PUTCHAR = 0x01;
@@ -232,7 +233,7 @@ fn probe(eid: usize) usize {
         EID_SRST,
         => 1,
         cppc.eid => @intFromBool(cppc_values != null),
-        rt_abi.eid => @intFromBool(vars.supported()),
+        rt_abi.eid => @intFromBool(vars.supported() or reports.enabled),
         else => 0,
     };
 }
@@ -240,7 +241,8 @@ fn probe(eid: usize) usize {
 /// The Weir firmware calls. The variable call takes the address of the request
 /// block in a0. The image returned call takes the status of the first EFI image
 /// in a0, and comes back only when it is denied. The exit boot services call
-/// gives load and store access faults back to S-mode.
+/// gives load and store access faults back to S-mode. The extend call adds a
+/// hash to Albion report 0 or 1.
 fn vendor(fid: usize, args: [6]usize) Ret {
     if (mailbox.enabled and fid == rt_abi.fid_panic) mailbox.fail(csr.read("mhartid"), 0, args[0], 0);
     if (mailbox.enabled and fid == rt_abi.fid_fault) mailbox.fail(csr.read("mhartid"), args[0], args[1], args[2]);
@@ -253,10 +255,22 @@ fn vendor(fid: usize, args: [6]usize) Ret {
         rt_abi.fid_exit_boot_services => {
             boot_services_exited = true;
             mode.delegateAccessFaults();
+            reports.lock();
             return .{};
         },
         rt_abi.fid_capsule => capsuleCall(args[0], args[1]),
+        rt_abi.fid_extend => if (reports.enabled) extendRet(args) else .{ .err = SBI_ERR_NOT_SUPPORTED },
         else => .{ .err = SBI_ERR_NOT_SUPPORTED },
+    };
+}
+
+fn extendRet(args: [6]usize) Ret {
+    var hash: [32]u8 = undefined;
+    for (0..4) |i| std.mem.writeInt(u64, hash[i * 8 ..][0..8], args[1 + i], .little);
+    return switch (reports.extend(args[0], &hash)) {
+        .ok => .{},
+        .bad_report => .{ .err = SBI_ERR_INVALID_PARAM },
+        .refused, .failed => .{ .err = SBI_ERR_DENIED },
     };
 }
 

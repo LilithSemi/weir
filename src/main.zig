@@ -139,19 +139,28 @@ pub fn boot(hartid: usize, dtb: usize) void {
     // immutable FSBL already measured Weir, log its digest. If not, self-measure.
     // The event log goes where the ACPI TPM2 table points, so the OS finds it.
     // QEMU's RISC-V ACPI omits the TPM2 table, so synthesize one when a TPM
-    // is present.
-    if (acpi_qemu.tpm2LogArea()) |area| {
-        measure.setLogArea(area.addr, area.len);
-    } else if (platform.tpmPresent()) {
-        if (acpi_qemu.injectTpm2(platform.tpmBase())) |area| measure.setLogArea(area.addr, area.len);
+    // is present. With an Albion enclave the reports take the place of the PCRs.
+    switch (measure.backend) {
+        .tpm => {
+            if (acpi_qemu.tpm2LogArea()) |area| {
+                measure.setLogArea(area.addr, area.len);
+            } else if (platform.tpmPresent()) {
+                if (acpi_qemu.injectTpm2(platform.tpmBase())) |area| measure.setLogArea(area.addr, area.len);
+            }
+            measure.init();
+            if (boot_handoff.fsblPcr0()) |digest| {
+                measure.recordPrior(measure.PCR_FIRMWARE, measure.EV_POST_CODE, &digest, "weir firmware (FSBL)");
+            } else {
+                measure.measureSelf(mem.ram_base);
+            }
+            measure.selfTest();
+        },
+        // The enclave hashed main Weir into MR 0 before it started.
+        .albion => {
+            measure.init();
+            if (boot_handoff.copy()) |record| measure.handoff(std.mem.asBytes(&record));
+        },
     }
-    measure.init();
-    if (boot_handoff.fsblPcr0()) |digest| {
-        measure.recordPrior(measure.PCR_FIRMWARE, measure.EV_POST_CODE, &digest, "weir firmware (FSBL)");
-    } else {
-        measure.measureSelf(mem.ram_base);
-    }
-    measure.selfTest();
 
     // Prove the trap to SBI path end to end with an M-mode ecall. The creek
     // microcode mret hang that blocked this test is fixed. The dynamic

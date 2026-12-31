@@ -770,7 +770,9 @@ pub fn build(b: *std.Build) void {
         "src/fsbl/ddr3_window.zig",
         "src/fsbl/spd_info.zig",
         "src/layout.zig",
+        "src/measure/gate.zig",
         "src/measure/log.zig",
+        "src/measure/map.zig",
         "src/net/core.zig",
         "src/net/esp_at_test.zig",
         "src/net/line.zig",
@@ -799,7 +801,7 @@ pub fn build(b: *std.Build) void {
             }),
         });
         // The Albion values take the manifest size from conduit.
-        if (std.mem.eql(u8, path, "src/albion.zig") or std.mem.eql(u8, path, "src/block/chunks.zig")) {
+        if (std.mem.eql(u8, path, "src/albion.zig") or std.mem.eql(u8, path, "src/block/chunks.zig") or std.mem.eql(u8, path, "src/measure/gate.zig")) {
             t.root_module.addImport("conduit", conduit_host);
         }
         // The uSWID test compares its magic with the one in the capsule module.

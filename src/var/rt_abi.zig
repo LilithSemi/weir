@@ -17,6 +17,9 @@ pub const fid_panic: usize = 4;
 /// A fatal S-mode trap on a tile with the host mailbox. a0 holds scause, a1
 /// sepc and a2 stval. The call does not return.
 pub const fid_fault: usize = 5;
+/// Adds a hash to Albion report 0 or 1. a0 has the report, a1 to a4 the hash
+/// as four little endian words.
+pub const fid_extend: usize = 6;
 
 pub const max_name_units = 256;
 pub const max_data_len = 32 * 1024;

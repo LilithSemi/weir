@@ -1,16 +1,20 @@
-//! The front end of measured boot. The backend, the PCRs of a TPM, extends each
-//! event first. The event log then gets the event.
+//! The front end of measured boot. The backend extends each event first: the
+//! PCRs of a TPM, or reports 0 and 1 of the Albion enclave through the SBI
+//! extend call. The event log then gets the event.
 
 const std = @import("std");
+const soc = @import("soc");
 const console = @import("../console/console.zig");
 const tpm = @import("../tpm/tpm.zig");
+const rt_abi = @import("../var/rt_abi.zig");
 const log_format = @import("log.zig");
 const authenticode = @import("authenticode.zig");
+const map = @import("map.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-pub const Backend = enum { tpm };
-pub const backend: Backend = .tpm;
+pub const Backend = enum { tpm, albion };
+pub const backend: Backend = if (soc.albion != null) .albion else .tpm;
 
 pub const PCR_FIRMWARE = 0;
 pub const PCR_PLATFORM_CONFIG = 1;
@@ -45,6 +49,7 @@ pub fn setLogArea(addr: usize, len: usize) void {
 pub fn init() void {
     switch (backend) {
         .tpm => if (!tpm.init()) return,
+        .albion => {},
     }
     available = true;
     log = .init(log_area);
@@ -57,16 +62,36 @@ pub fn isAvailable() bool {
 fn indexOf(pcr: u32) ?u32 {
     return switch (backend) {
         .tpm => pcr,
+        .albion => map.mrIndex(pcr),
     };
 }
 
 fn backendExtend(index: u32, digest: *const [32]u8) bool {
     return switch (backend) {
         .tpm => tpm.extend(index, digest),
+        .albion => extendReport(map.report(index) orelse return false, digest),
     };
 }
 
-/// Extends the register of an event, then logs it. `index` is a PCR with a TPM.
+// M-mode makes the same ecall as S-mode, so all hashes take the one gate.
+fn extendReport(report: u8, digest: *const [32]u8) bool {
+    var words: [4]usize = undefined;
+    for (&words, 0..) |*w, i| w.* = std.mem.readInt(u64, digest[i * 8 ..][0..8], .little);
+    const err = asm volatile ("ecall"
+        : [err] "={x10}" (-> usize),
+        : [report] "{x10}" (@as(usize, report)),
+          [w0] "{x11}" (words[0]),
+          [w1] "{x12}" (words[1]),
+          [w2] "{x13}" (words[2]),
+          [w3] "{x14}" (words[3]),
+          [fid] "{x16}" (rt_abi.fid_extend),
+          [eid] "{x17}" (rt_abi.eid),
+        : .{ .memory = true, .x11 = true });
+    return err == 0;
+}
+
+/// Extends the register of an event, then logs it. `index` is a PCR with a TPM
+/// and a CC register with Albion.
 pub fn logExtendIndex(index: u32, event_type: u32, digest: *const [32]u8, event: []const u8) bool {
     if (!available) return false;
     if (!backendExtend(index, digest)) return false;
@@ -152,6 +177,16 @@ pub fn selfTest() void {
     if (backend != .tpm or !available) return;
     measure(PCR_DEBUG, "Weir measured-boot self-test", "self-test");
     tpm.printPcr(PCR_DEBUG);
+}
+
+/// Measures the copy of the FSBL handoff record into report 1. The event data
+/// is the record, so a verifier checks the digest from the log alone.
+pub fn handoff(record: []const u8) void {
+    if (backend != .albion or !available) return;
+    var digest: [32]u8 = undefined;
+    Sha256.hash(record, &digest, .{});
+    if (logExtend(PCR_PLATFORM_CONFIG, EV_PLATFORM_CONFIG_FLAGS, &digest, record))
+        console.out.writeAll("[measure] handoff -> report 1\n") catch {};
 }
 
 pub fn eventLogStart() usize {
