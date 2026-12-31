@@ -105,8 +105,9 @@ pub fn hash(image: []const u8, out: *[32]u8) Error!void {
     h.final(out);
 }
 
-/// True for an EFI boot service driver or runtime driver.
-pub fn isDriver(image: []const u8) bool {
-    const pe = parse(image) catch return false;
-    return pe.subsystem == 11 or pe.subsystem == 12;
+/// The PE subsystem: 10 is an application, 11 a boot services driver and 12 a
+/// runtime driver. Gives null when the bytes are not a PE image.
+pub fn subsystem(image: []const u8) ?u16 {
+    const pe = parse(image) catch return null;
+    return pe.subsystem;
 }

@@ -36,6 +36,8 @@ Main Weir does these steps early in the boot:
   Ethernet, SD, disk and GPU device structs and buffers. These devices write
   only inside that region.
 - It closes mailbox channel 0 with PMP, so the OS cannot reach the 8 KiB window.
+- A build with `-Drt-selftest` does not log the separators, the tree or the
+  ACPI tables. The reports lock only when the self-test calls ExitBootServices.
 
 ## Result values
 

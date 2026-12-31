@@ -708,6 +708,23 @@ pub fn build(b: *std.Build) void {
     // table bytes and nothing else, so their tests pin the tables an OS reads.
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&appfs_pack.step);
+
+    // Firmware with no Albion tree has none of the report code.
+    if (dtb_path == null) {
+        const lacks = b.addExecutable(.{
+            .name = "lacks",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/lacks.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+            }),
+        });
+        const no_reports = b.addRunArtifact(lacks);
+        no_reports.addFileArg(bin.getOutput());
+        no_reports.addArg("reports not usable");
+        no_reports.addArg(" events, locked");
+        test_step.dependOn(&no_reports.step);
+    }
     const mkcapsule_test_mod = b.createModule(.{
         .root_source_file = b.path("tools/mkcapsule.zig"),
         .target = b.graph.host,

@@ -67,6 +67,15 @@ test "authenticode refuses bytes that are not a PE image" {
     try testing.expectError(error.BadImage, authenticode.hash("not a pe image at all, only some text bytes here ok", &digest));
 }
 
-test "an application is not a driver" {
-    try testing.expect(!authenticode.isDriver(@embedFile("tiny.efi")));
+test "the subsystem of an application, a boot driver and a runtime driver" {
+    const app = @embedFile("tiny.efi");
+    try testing.expectEqual(@as(?u16, 10), authenticode.subsystem(app));
+    var copy: [app.len]u8 = undefined;
+    @memcpy(&copy, app);
+    const opt = std.mem.readInt(u32, copy[0x3c..][0..4], .little) + 4 + 20;
+    std.mem.writeInt(u16, copy[opt + 68 ..][0..2], 11, .little);
+    try testing.expectEqual(@as(?u16, 11), authenticode.subsystem(&copy));
+    std.mem.writeInt(u16, copy[opt + 68 ..][0..2], 12, .little);
+    try testing.expectEqual(@as(?u16, 12), authenticode.subsystem(&copy));
+    try testing.expectEqual(@as(?u16, null), authenticode.subsystem("not a pe image at all, only some text bytes here ok"));
 }

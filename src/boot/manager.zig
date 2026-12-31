@@ -177,6 +177,8 @@ fn loadOption(num: u16, buf: []u8) ?Entry {
     const extra = opt.optional_data;
     @memcpy(options_copy[0..extra.len], extra);
     uefi.setLoadOptions(if (extra.len == 0) null else options_copy[0..extra.len]);
+    // The first image does not go through StartImage, so its options go to the log here.
+    if (extra.len != 0) measure.loadOptions(options_copy[0..extra.len]);
     boot_vars.setBootCurrent(num);
     return .{
         .image = image,

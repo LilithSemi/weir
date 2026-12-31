@@ -10,6 +10,7 @@ const rt_abi = @import("../var/rt_abi.zig");
 const log_format = @import("log.zig");
 const authenticode = @import("authenticode.zig");
 const map = @import("map.zig");
+const acpi_qemu = @import("../acpi/qemu.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -32,6 +33,7 @@ pub const EV_TABLE_OF_DEVICES = log_format.EV_TABLE_OF_DEVICES;
 pub const EV_IPL = log_format.EV_IPL;
 pub const EV_EFI_BOOT_SERVICES_APPLICATION = log_format.EV_EFI_BOOT_SERVICES_APPLICATION;
 pub const EV_EFI_BOOT_SERVICES_DRIVER = log_format.EV_EFI_BOOT_SERVICES_DRIVER;
+pub const EV_EFI_RUNTIME_SERVICES_DRIVER = log_format.EV_EFI_RUNTIME_SERVICES_DRIVER;
 
 var available = false;
 // The log stays here when the platform gives no area for it.
@@ -146,7 +148,7 @@ pub fn measureTyped(pcr: u32, event_type: u32, data: []const u8, desc: []const u
     if (!available) return;
     var digest: [32]u8 = undefined;
     Sha256.hash(data, &digest, .{});
-    measureDigest(pcr, event_type, &digest, data.len, desc);
+    measureDigest(pcr, event_type, &digest, desc, data.len, desc);
 }
 
 /// Measures a PE image by its Authenticode hash, so a tool can give the value
@@ -155,21 +157,30 @@ pub fn measureImage(pcr: u32, event_type: u32, image: []const u8, desc: []const 
     if (!available) return;
     var digest: [32]u8 = undefined;
     authenticode.hash(image, &digest) catch Sha256.hash(image, &digest, .{});
-    measureDigest(pcr, event_type, &digest, image.len, desc);
+    measureDigest(pcr, event_type, &digest, desc, image.len, desc);
+}
+
+/// Measures the load options of an image into PCR 12. The event data is the
+/// options, as GRUB logs them.
+pub fn loadOptions(options: []const u8) void {
+    if (!available) return;
+    var digest: [32]u8 = undefined;
+    Sha256.hash(options, &digest, .{});
+    measureDigest(PCR_COMMAND_LINE, EV_IPL, &digest, options, options.len, "load options");
 }
 
 /// An image from LoadImage. A driver goes to PCR 2 and an application to PCR 4.
 pub fn loadedImage(image: []const u8) void {
-    if (authenticode.isDriver(image)) {
-        measureImage(PCR_DRIVER, EV_EFI_BOOT_SERVICES_DRIVER, image, "efi driver");
-    } else {
-        measureImage(PCR_BOOT_LOADER, EV_EFI_BOOT_SERVICES_APPLICATION, image, "efi application");
+    switch (authenticode.subsystem(image) orelse 0) {
+        11 => measureImage(PCR_DRIVER, EV_EFI_BOOT_SERVICES_DRIVER, image, "efi driver"),
+        12 => measureImage(PCR_DRIVER, EV_EFI_RUNTIME_SERVICES_DRIVER, image, "efi driver"),
+        else => measureImage(PCR_BOOT_LOADER, EV_EFI_BOOT_SERVICES_APPLICATION, image, "efi application"),
     }
 }
 
-fn measureDigest(pcr: u32, event_type: u32, digest: *const [32]u8, len: usize, desc: []const u8) void {
+fn measureDigest(pcr: u32, event_type: u32, digest: *const [32]u8, event: []const u8, len: usize, desc: []const u8) void {
     if (!available) return;
-    const done = logExtend(pcr, event_type, digest, desc);
+    const done = logExtend(pcr, event_type, digest, event);
     if (backend != .tpm) return;
     if (!done) {
         console.err.print("[tpm] PCR{d} extend failed for {s}\n", .{ pcr, desc }) catch {};
@@ -204,6 +215,79 @@ pub fn handoff(record: []const u8) void {
     Sha256.hash(record, &digest, .{});
     if (logExtend(PCR_PLATFORM_CONFIG, EV_PLATFORM_CONFIG_FLAGS, &digest, record))
         console.out.writeAll("[measure] handoff -> report 1\n") catch {};
+}
+
+var separators_done = false;
+var first_program_done = false;
+const fdt_magic: u32 = 0xd00dfeed;
+
+// One separator for each register that the backend has for PCR 0 to 7.
+const separator_pcrs: []const u32 = switch (backend) {
+    .tpm => &.{ 0, 1, 2, 3, 4, 5, 6, 7 },
+    .albion => &.{ 0, 4 },
+};
+
+/// Logs the separators one time. The call must come before the first boot
+/// manager event for PCR 4 or PCR 5.
+pub fn separators() void {
+    if (!available or separators_done) return;
+    separators_done = true;
+    logSeparators(false);
+}
+
+// The tree and the ACPI tables go into PCR 1 before its separator, so the
+// register of PCR 1 gets its separator after them.
+fn logSeparators(config: bool) void {
+    const separator: [4]u8 = @splat(0);
+    var digest: [32]u8 = undefined;
+    Sha256.hash(&separator, &digest, .{});
+    const config_index = indexOf(PCR_PLATFORM_CONFIG);
+    for (separator_pcrs) |pcr| {
+        if ((indexOf(pcr) == config_index) == config)
+            _ = logExtend(pcr, EV_SEPARATOR, &digest, &separator);
+    }
+}
+
+/// Measures the tree and the ACPI tables one time, before the first program
+/// that Weir starts. A program that changes the tree or a table must measure
+/// the change itself.
+pub fn beforeFirstProgram(dtb: usize) void {
+    if (!available or first_program_done) return;
+    first_program_done = true;
+    if (dtb != 0) {
+        const tree: [*]const u8 = @ptrFromInt(dtb);
+        if (std.mem.readInt(u32, tree[0..4], .big) == fdt_magic)
+            measureTyped(PCR_PLATFORM_CONFIG, EV_TABLE_OF_DEVICES, tree[0..std.mem.readInt(u32, tree[4..8], .big)], "device tree");
+    }
+    measureAcpi(acpi_qemu.rsdp());
+    logSeparators(true);
+}
+
+fn measureAcpi(rsdp: usize) void {
+    if (rsdp == 0) return;
+    const r: [*]const u8 = @ptrFromInt(rsdp);
+    const xsdt: usize = @intCast(std.mem.readInt(u64, r[24..32], .little));
+    if (xsdt == 0) return;
+    measureTable(xsdt);
+    const x: [*]const u8 = @ptrFromInt(xsdt);
+    const count = (std.mem.readInt(u32, x[4..8], .little) -| 36) / 8;
+    for (0..count) |i| {
+        const table: usize = @intCast(std.mem.readInt(u64, x[36 + i * 8 ..][0..8], .little));
+        measureTable(table);
+        if (table == 0) continue;
+        const t: [*]const u8 = @ptrFromInt(table);
+        // The FADT points at the DSDT, which is not in the XSDT.
+        if (std.mem.eql(u8, t[0..4], "FACP") and std.mem.readInt(u32, t[4..8], .little) >= 148)
+            measureTable(@intCast(std.mem.readInt(u64, t[140..148], .little)));
+    }
+}
+
+fn measureTable(addr: usize) void {
+    if (addr == 0) return;
+    const t: [*]const u8 = @ptrFromInt(addr);
+    var desc = "acpi XXXX".*;
+    @memcpy(desc[5..9], t[0..4]);
+    measureTyped(PCR_PLATFORM_CONFIG, EV_PLATFORM_CONFIG_FLAGS, t[0..std.mem.readInt(u32, t[4..8], .little)], &desc);
 }
 
 pub fn eventLogStart() usize {

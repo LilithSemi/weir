@@ -17,6 +17,7 @@ pub const EV_TABLE_OF_DEVICES: u32 = 0x0000000b;
 pub const EV_IPL: u32 = 0x0000000d;
 pub const EV_EFI_BOOT_SERVICES_APPLICATION: u32 = 0x80000003;
 pub const EV_EFI_BOOT_SERVICES_DRIVER: u32 = 0x80000004;
+pub const EV_EFI_RUNTIME_SERVICES_DRIVER: u32 = 0x80000005;
 
 // The Spec ID event data: signature, class, version, algorithm count, one
 // algorithm and the vendor size.

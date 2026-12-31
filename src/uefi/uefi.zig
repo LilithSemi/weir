@@ -1099,6 +1099,8 @@ fn loadImage( // zippy:ignore too_many_params UEFI LoadImage ABI is fixed
 
     // Place the image in a fresh pool block, aligned as AllocatePages aligns a
     // block of its size. The block stays allocated until UnloadImage.
+    // The hash is of the bytes that the load reads next, before relocation.
+    measure.loadedImage(src);
     const image_size = pe.sizeOf(src) catch return @backingInt(Status.load_error);
     const block_size = wholePages(image_size) orelse return @backingInt(Status.out_of_resources);
     const base = pages.alloc(block_size, pageAlignment(block_size), pages.end, image_tag) orelse return @backingInt(Status.out_of_resources);
@@ -1159,6 +1161,9 @@ fn startImage(image: uefi.Handle, exit_data_size: ?*usize, exit_data: ?*?*const 
     if (slot.started) return @backingInt(Status.invalid_parameter);
     slot.exit_data_size = 0;
     slot.exit_data = null;
+    if (slot.li.load_options) |options| if (slot.li.load_options_size != 0) {
+        measure.loadOptions(@as([*]const u8, @ptrCast(options))[0..slot.li.load_options_size]);
+    };
     // An Exit from a timer notify skips the end of pollTimers.
     const notifying = in_timer_notify;
     loaded_images.enter(slot);

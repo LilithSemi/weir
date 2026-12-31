@@ -31,6 +31,7 @@ const build_options = @import("build_options");
 const cpu = @import("arch/riscv/cpu.zig");
 const clint = @import("arch/riscv/clint.zig");
 const reset = @import("sbi/reset.zig");
+const reports = @import("sbi/reports.zig");
 const soc = @import("soc");
 const update_serial = @import("update/serial.zig");
 const update_uart = @import("update/uart.zig");
@@ -574,19 +575,29 @@ fn entryDtb(copy: usize) usize {
 /// there. A return or an Exit of the image comes back here, and Weir clears
 /// the UEFI state for the next entry.
 fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
-    const table = uefi.prepare(entryDtb(dtb), hartid, loaded.base, loaded.size);
+    const tree = entryDtb(dtb);
+    const table = uefi.prepare(tree, hartid, loaded.base, loaded.size);
     console.out.print(
         "[uefi] PE entry @ {x} (base {x}, {d} bytes), system table @ {x}\n",
         .{ loaded.entry, loaded.base, loaded.size, table },
     ) catch {};
     uefi.setFirstImage(loaded.entry);
     privilege.keep_access_faults = pci.active();
+    measure.beforeFirstProgram(tree);
     const status = privilege.runSupervisor(@intFromPtr(&uefi.runFirst), @intFromPtr(uefi.imageHandle()), table);
     pci.returnSelftest();
     console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
     uefi.reset();
     boot_vars.clearBootCurrent();
     if (config.initrd) |img| initrd.install(img);
+}
+
+/// A Linux Image or an ELF payload runs with no boot services, so the reports
+/// lock before it.
+fn outside(h: Handoff) Handoff {
+    measure.beforeFirstProgram(h.a1);
+    reports.lock();
+    return h;
 }
 
 /// The Weir Shell ran in this boot, so it does not come again as the last entry.
@@ -824,6 +835,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
     if (setup) console.out.writeAll("[boot] OsIndications asks for firmware setup\n") catch {};
     const shell_by_rcp = !setup and rcp_shell and config.apps_image != null;
     if (shell_by_rcp) console.out.writeAll("[boot] RCP asked for the Weir Shell, it goes first\n") catch {};
+    measure.separators();
     const choice: hotkey.Choice = if (setup) .fwsetup else if (shell_by_rcp) .shell else hotkey.read();
     runChoice(choice, hartid, dtb_stable);
 
@@ -839,7 +851,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
                 switch (next) {
                     .efi => |entry| runEntry(entry, hartid, dtb_stable),
                     .image => |image| if (image_boot.start(image, entryDtb(dtb_stable))) |fdt| {
-                        return .{ .entry = image.entry, .a0 = hartid, .a1 = fdt };
+                        return outside(.{ .entry = image.entry, .a0 = hartid, .a1 = fdt });
                     },
                 }
                 continue;
@@ -879,7 +891,7 @@ pub fn handoff(hartid: usize, dtb: usize) Handoff {
                 "[loader] payload entry @ {x}, dtb @ {x}\n",
                 .{ entry, payload_dtb },
             ) catch {};
-            return .{ .entry = entry, .a0 = hartid, .a1 = payload_dtb };
+            return outside(.{ .entry = entry, .a0 = hartid, .a1 = payload_dtb });
         } else |err| {
             console.err.print("[loader] ELF load failed: {s}\n", .{@errorName(err)}) catch {};
         }
