@@ -146,6 +146,7 @@ const Net = struct {
                     console.out.print("[rcp] no ethernet device: {s}\n", .{@errorName(e)}) catch {};
                     return .{ .err = .no_link };
                 };
+                console.out.print("[rcp] PHY @ {d}, ID {x:0>8}\n", .{ dev.phy_addr, dev.phy_id }) catch {};
                 stack.init(dev, mac, nowMs);
                 stack.tcp.window_cap = window_cap;
                 state = .bound;

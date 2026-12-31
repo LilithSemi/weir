@@ -26,13 +26,14 @@ fn nowUs() u64 {
 }
 
 /// Resets the MAC and the PHY and sets the address `mac`. Call it once.
-pub fn bind(mac: eth.Mac) error{ NoDevice, BadId, NoPhy }!*harbor_eth.HarborEth {
+pub fn bind(mac: eth.Mac) error{ NoDevice, BadId, NoPhy, UnsupportedPhy }!*harbor_eth.HarborEth {
     const e = soc.eth orelse return error.NoDevice;
     const end = @as(u64, @intFromPtr(&buffers)) + @sizeOf(harbor_eth.Buffers);
     if (end > @as(u64, 1) << 32) return error.BadId;
     device = harbor_eth.bind(conduit.Mmio.direct(e.base), &buffers, .{
         .clock_hz = e.clock_hz,
         .phy_addr = e.phy_addr,
+        .rgmii_delays = e.rgmii_delays,
         .max_speed = if (e.max_speed_mbps >= 1000) .s1000 else if (e.max_speed_mbps >= 100) .s100 else .s10,
         .mac = mac,
         .now_us = nowUs,

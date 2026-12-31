@@ -474,8 +474,11 @@ pub const Eth = struct {
     base: usize,
     /// The clock of the MDIO divider.
     clock_hz: u32,
-    /// The address of the PHY on the MDIO bus.
-    phy_addr: u5,
+    /// The address of the PHY on the MDIO bus. Null makes the driver scan
+    /// the bus.
+    phy_addr: ?u5,
+    /// The PHY adds the RGMII clock delays (phy-mode "rgmii-id").
+    rgmii_delays: bool,
     max_speed_mbps: u32,
     /// The address from the tree, if it has one.
     mac: ?[6]u8,
@@ -490,17 +493,21 @@ pub const eth: ?Eth = if (has_dt) blk: {
     const dtb = @embedFile("soc_dtb");
     const n = dt_reg.firstEnabled(dtb, eth_id) orelse break :blk null;
     const r = dt_reg.nth(dtb, eth_id, n).?;
-    const phy_addr = if (dt_reg.nthPropU32(dtb, eth_id, n, "phy-handle")) |handle| addr: {
+    const phy_addr: ?u5 = if (dt_reg.nthPropU32(dtb, eth_id, n, "phy-handle")) |handle| addr: {
         const phy = dt_reg.byPhandle(dtb, handle) orelse
             @compileError("the phy-handle of the " ++ eth_id ++ " node names no node with a reg");
         if (phy.base > 31) @compileError("the PHY address of the " ++ eth_id ++ " node is over 31");
-        break :addr phy.base;
-    } else 7;
+        break :addr @intCast(phy.base);
+    } else null;
+    const phy_mode = if (dt_reg.nthPropBytes(dtb, eth_id, n, "phy-mode")) |b| std.mem.sliceTo(b, 0) else "";
+    if (std.mem.eql(u8, phy_mode, "rgmii-rxid") or std.mem.eql(u8, phy_mode, "rgmii-txid"))
+        @compileError("phy-mode \"" ++ phy_mode ++ "\" of the " ++ eth_id ++ " node is not supported");
     break :blk .{
         .base = @intCast(r.base),
         .clock_hz = dt_reg.nthPropU32(dtb, eth_id, n, "clock-frequency") orelse
             @compileError("the " ++ eth_id ++ " node has no clock-frequency"),
-        .phy_addr = @intCast(phy_addr),
+        .phy_addr = phy_addr,
+        .rgmii_delays = std.mem.eql(u8, phy_mode, "rgmii-id"),
         .max_speed_mbps = dt_reg.nthPropU32(dtb, eth_id, n, "max-speed") orelse 1000,
         .mac = ethMac(dtb, n),
     };

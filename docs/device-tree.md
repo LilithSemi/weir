@@ -251,7 +251,8 @@ A tree with no such node gives an image with no network code for RCP.
 |---|---|
 | `reg` | The register base. |
 | `clock-frequency` | The clock of the MDIO divider, in Hz. Necessary. |
-| `phy-handle` | A phandle to the PHY node. Its `reg` is the PHY address on the MDIO bus, 0 to 31. The default PHY address is 7. |
+| `phy-handle` | A phandle to the PHY node. Its `reg` is the PHY address on the MDIO bus, 0 to 31. Without it, Weir tries the addresses 1 to 31 and then 0, and uses the first PHY that answers. |
+| `phy-mode` | With `"rgmii-id"`, Weir tells the PHY to add the RGMII clock delays. Only the RTL8211E is supported for this. `"rgmii-rxid"` and `"rgmii-txid"` are errors. Other values change nothing. |
 | `max-speed` | The highest link speed in Mbit/s. At 1000 or more Weir allows 1000, at 100 or more it allows 100, else 10. The default is 1000. |
 | `local-mac-address`, `mac-address` | The MAC address, 6 bytes. Weir uses the first one that is not all zero. A multicast address is an error. |
 
