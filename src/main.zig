@@ -8,7 +8,7 @@ const acpi = @import("acpi/acpi.zig");
 const acpi_qemu = @import("acpi/qemu.zig");
 const platform = @import("platform.zig");
 const mem = @import("mem.zig");
-const tpm = @import("tpm/tpm.zig");
+const measure = @import("measure/measure.zig");
 const boot_handoff = @import("boot_handoff.zig");
 const elf = @import("loader/elf.zig");
 const pe = @import("loader/pe.zig");
@@ -141,17 +141,17 @@ pub fn boot(hartid: usize, dtb: usize) void {
     // QEMU's RISC-V ACPI omits the TPM2 table, so synthesize one when a TPM
     // is present.
     if (acpi_qemu.tpm2LogArea()) |area| {
-        tpm.setLogArea(area.addr, area.len);
+        measure.setLogArea(area.addr, area.len);
     } else if (platform.tpmPresent()) {
-        if (acpi_qemu.injectTpm2(platform.tpmBase())) |area| tpm.setLogArea(area.addr, area.len);
+        if (acpi_qemu.injectTpm2(platform.tpmBase())) |area| measure.setLogArea(area.addr, area.len);
     }
-    tpm.init();
+    measure.init();
     if (boot_handoff.fsblPcr0()) |digest| {
-        tpm.recordPrior(tpm.PCR_FIRMWARE, tpm.EV_POST_CODE, &digest, "weir firmware (FSBL)");
+        measure.recordPrior(measure.PCR_FIRMWARE, measure.EV_POST_CODE, &digest, "weir firmware (FSBL)");
     } else {
-        tpm.measureSelf(mem.ram_base);
+        measure.measureSelf(mem.ram_base);
     }
-    tpm.selfTest();
+    measure.selfTest();
 
     // Prove the trap to SBI path end to end with an M-mode ecall. The creek
     // microcode mret hang that blocked this test is fixed. The dynamic
@@ -543,7 +543,7 @@ fn patchMemorySize(tree: []u8) void {
 /// Load a PE EFI application and run it as the first image. Returns when the
 /// load fails or the image returns.
 fn runPe(image: []const u8, hartid: usize, dtb: usize) void {
-    tpm.measure(tpm.PCR_BOOT_LOADER, image, "boot loader");
+    measure.measure(measure.PCR_BOOT_LOADER, image, "boot loader");
     const loaded = pe.load(image) catch |err| {
         console.err.print("[uefi] PE load failed: {s}\n", .{@errorName(err)}) catch {};
         return;

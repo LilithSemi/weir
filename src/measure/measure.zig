@@ -1,0 +1,157 @@
+//! The front end of measured boot. The backend, the PCRs of a TPM, extends each
+//! event first. The event log then gets the event.
+
+const std = @import("std");
+const console = @import("../console/console.zig");
+const tpm = @import("../tpm/tpm.zig");
+const log_format = @import("log.zig");
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+pub const Backend = enum { tpm };
+pub const backend: Backend = .tpm;
+
+pub const PCR_FIRMWARE = 0;
+pub const PCR_PLATFORM_CONFIG = 1;
+pub const PCR_DRIVER = 2;
+pub const PCR_BOOT_LOADER = 4;
+pub const PCR_BOOT_CONFIG = 5;
+pub const PCR_COMMAND_LINE = 12;
+pub const PCR_DEBUG = 16;
+
+pub const EV_POST_CODE = log_format.EV_POST_CODE;
+pub const EV_SEPARATOR = log_format.EV_SEPARATOR;
+pub const EV_EVENT_TAG = log_format.EV_EVENT_TAG;
+pub const EV_PLATFORM_CONFIG_FLAGS = log_format.EV_PLATFORM_CONFIG_FLAGS;
+pub const EV_TABLE_OF_DEVICES = log_format.EV_TABLE_OF_DEVICES;
+pub const EV_IPL = log_format.EV_IPL;
+pub const EV_EFI_BOOT_SERVICES_APPLICATION = log_format.EV_EFI_BOOT_SERVICES_APPLICATION;
+pub const EV_EFI_BOOT_SERVICES_DRIVER = log_format.EV_EFI_BOOT_SERVICES_DRIVER;
+
+var available = false;
+// The log stays here when the platform gives no area for it.
+var log_static: [16384]u8 = undefined;
+var log_area: []u8 = &log_static;
+var log: log_format.Log = .{ .buf = &.{} };
+
+/// Puts the log in an area that an ACPI table points at, so the OS finds it.
+/// Call it before init.
+pub fn setLogArea(addr: usize, len: usize) void {
+    if (len < 512 or addr == 0) return;
+    log_area = @as([*]u8, @ptrFromInt(addr))[0..len];
+}
+
+pub fn init() void {
+    switch (backend) {
+        .tpm => if (!tpm.init()) return,
+    }
+    available = true;
+    log = .init(log_area);
+}
+
+pub fn isAvailable() bool {
+    return available;
+}
+
+fn indexOf(pcr: u32) ?u32 {
+    return switch (backend) {
+        .tpm => pcr,
+    };
+}
+
+fn backendExtend(index: u32, digest: *const [32]u8) bool {
+    return switch (backend) {
+        .tpm => tpm.extend(index, digest),
+    };
+}
+
+/// Extends the register of an event, then logs it. `index` is a PCR with a TPM.
+pub fn logExtendIndex(index: u32, event_type: u32, digest: *const [32]u8, event: []const u8) bool {
+    if (!available) return false;
+    if (!backendExtend(index, digest)) return false;
+    log.append(index, event_type, digest, event);
+    return true;
+}
+
+pub fn logExtend(pcr: u32, event_type: u32, digest: *const [32]u8, event: []const u8) bool {
+    return logExtendIndex(indexOf(pcr) orelse return false, event_type, digest, event);
+}
+
+/// Extends a register and adds no event to the log.
+pub fn extendOnly(index: u32, digest: *const [32]u8) bool {
+    return available and backendExtend(index, digest);
+}
+
+/// Logs a hash that an earlier stage put in a PCR, with no extend.
+pub fn recordPrior(pcr: u32, event_type: u32, digest: *const [32]u8, desc: []const u8) void {
+    if (!available) return;
+    log.append(pcr, event_type, digest, desc);
+    console.out.print("[tpm] {s} measured by earlier stage -> PCR{d} sha256:", .{ desc, pcr }) catch {};
+    tpm.printHex(digest[0..8]);
+    console.out.writeAll("...\n") catch {};
+}
+
+pub fn measure(pcr: u32, data: []const u8, desc: []const u8) void {
+    measureTyped(pcr, EV_EFI_BOOT_SERVICES_APPLICATION, data, desc);
+}
+
+pub fn measureTyped(pcr: u32, event_type: u32, data: []const u8, desc: []const u8) void {
+    if (!available) return;
+    var digest: [32]u8 = undefined;
+    Sha256.hash(data, &digest, .{});
+    measureDigest(pcr, event_type, &digest, data.len, desc);
+}
+
+fn measureDigest(pcr: u32, event_type: u32, digest: *const [32]u8, len: usize, desc: []const u8) void {
+    if (!available) return;
+    const done = logExtend(pcr, event_type, digest, desc);
+    if (backend != .tpm) return;
+    if (!done) {
+        console.err.print("[tpm] PCR{d} extend failed for {s}\n", .{ pcr, desc }) catch {};
+        return;
+    }
+    console.out.print("[tpm] measured {s} ({d} bytes) -> PCR{d} sha256:", .{ desc, len, pcr }) catch {};
+    tpm.printHex(digest[0..8]);
+    console.out.writeAll("...\n") catch {};
+}
+
+pub fn hash(data: []const u8, out: *[32]u8) void {
+    Sha256.hash(data, out, .{});
+}
+
+extern var __rodata_end: u8;
+
+/// Measures the code and rodata of Weir into PCR 0, when no earlier stage did.
+pub fn measureSelf(ram_base: usize) void {
+    const end = @intFromPtr(&__rodata_end);
+    if (end <= ram_base) return;
+    measureTyped(PCR_FIRMWARE, EV_POST_CODE, @as([*]const u8, @ptrFromInt(ram_base))[0 .. end - ram_base], "weir firmware");
+}
+
+/// Extends a known value and reads it back.
+pub fn selfTest() void {
+    if (backend != .tpm or !available) return;
+    measure(PCR_DEBUG, "Weir measured-boot self-test", "self-test");
+    tpm.printPcr(PCR_DEBUG);
+}
+
+pub fn eventLogStart() usize {
+    return @intFromPtr(log.buf.ptr);
+}
+
+pub fn eventLogLastEntry() usize {
+    return @intFromPtr(log.buf.ptr) + log.last_entry;
+}
+
+pub fn eventLogLen() usize {
+    return log.len;
+}
+
+/// True when an event did not fit the log. TCG2 GetEventLog gives it to the OS.
+pub fn logTruncated() bool {
+    return log.truncated;
+}
+
+pub fn eventCount() u32 {
+    return log.events;
+}

@@ -1,10 +1,10 @@
 //! EFI_TCG2_PROTOCOL: lets a boot loader / OS measure what it loads into the TPM,
 //! append to the event log Weir started, and read it back for attestation.
-//! Backed by our TPM driver and event log (tpm.zig).
+//! Backed by the event log and the TPM backend of measure.zig.
 
 const std = @import("std");
 const uefi = std.os.uefi;
-const tpm = @import("tpm.zig");
+const measure = @import("../measure/measure.zig");
 const tpm2 = @import("tpm2.zig");
 const handledb = @import("../uefi/handledb.zig");
 
@@ -58,7 +58,7 @@ fn getCapability(_: *Protocol, cap: *BootServiceCapability) callconv(.c) usize {
     cap.protocol_version = .{ 1, 1 };
     cap.hash_algorithm_bitmap = HASH_ALG_SHA256;
     cap.supported_event_logs = EVENT_LOG_FORMAT_TCG_2;
-    cap.tpm_present_flag = if (tpm.isAvailable()) 1 else 0;
+    cap.tpm_present_flag = if (measure.isAvailable()) 1 else 0;
     cap.max_command_size = 4096;
     cap.max_response_size = 4096;
     cap.manufacturer_id = 0;
@@ -75,9 +75,9 @@ fn getEventLog(
     truncated: *bool,
 ) callconv(.c) usize {
     if (format != EVENT_LOG_FORMAT_TCG_2) return @backingInt(Status.invalid_parameter);
-    log_loc.* = tpm.eventLogStart();
-    last_entry.* = tpm.eventLogLastEntry();
-    truncated.* = tpm.logTruncated();
+    log_loc.* = measure.eventLogStart();
+    last_entry.* = measure.eventLogLastEntry();
+    truncated.* = measure.logTruncated();
     return ok;
 }
 
@@ -93,7 +93,7 @@ fn hashLogExtendEvent(
     data_len: u64,
     event: [*]u8,
 ) callconv(.c) usize {
-    if (!tpm.isAvailable()) return @backingInt(Status.device_error);
+    if (!measure.isAvailable()) return @backingInt(Status.device_error);
     const size = std.mem.readInt(u32, event[0..4], .little);
     if (size < 18) return @backingInt(Status.invalid_parameter);
     const pcr = std.mem.readInt(u32, event[10..14], .little);
@@ -102,14 +102,14 @@ fn hashLogExtendEvent(
 
     var digest: [tpm2.SHA256_LEN]u8 = undefined;
     const src: [*]const u8 = @ptrFromInt(@as(usize, @intCast(data)));
-    tpm.hash(src[0..@intCast(data_len)], &digest);
+    measure.hash(src[0..@intCast(data_len)], &digest);
 
     const want_log = flags & HLEE_EXTEND_ONLY == 0;
     if (want_log) {
-        if (!tpm.logExtend(pcr, event_type, &digest, event_data))
+        if (!measure.logExtend(pcr, event_type, &digest, event_data))
             return @backingInt(Status.device_error);
     } else {
-        if (!tpm.extendOnly(pcr, &digest)) return @backingInt(Status.device_error);
+        if (!measure.extendOnly(pcr, &digest)) return @backingInt(Status.device_error);
     }
     return ok;
 }

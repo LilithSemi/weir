@@ -25,7 +25,7 @@ const blockio = @import("../uefi/blockio.zig");
 const handledb = @import("../uefi/handledb.zig");
 const console = @import("../console/console.zig");
 const mem = @import("../mem.zig");
-const tpm = @import("../tpm/tpm.zig");
+const measure = @import("../measure/measure.zig");
 const config = @import("../config.zig");
 const format = @import("../apps/format.zig");
 
@@ -289,8 +289,8 @@ fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
     };
     console.out.print("[boot] {s}: {s} from the apps volume, {d} bytes\n", .{ name, path, bytes.len }) catch {};
     uefi.setBootDevice(apps);
-    tpm.measure(tpm.PCR_BOOT_CONFIG, path, "boot path");
-    tpm.measure(tpm.PCR_BOOT_LOADER, bytes, "boot loader");
+    measure.measure(measure.PCR_BOOT_CONFIG, path, "boot path");
+    measure.measure(measure.PCR_BOOT_LOADER, bytes, "boot loader");
     return loaded;
 }
 
@@ -454,11 +454,11 @@ fn loadEfiFile(
     publish(sd, part);
 
     // The boot path is part of the measured boot configuration.
-    tpm.measure(tpm.PCR_BOOT_CONFIG, path, "boot path");
+    measure.measure(measure.PCR_BOOT_CONFIG, path, "boot path");
     // Measure the boot loader into PCR 4 before Weir runs it. This is the root of
     // the measured-boot chain Weir contributes. The loader then measures what it
     // loads through the TCG2 protocol.
-    tpm.measure(tpm.PCR_BOOT_LOADER, buf[0..n], "boot loader");
+    measure.measure(measure.PCR_BOOT_LOADER, buf[0..n], "boot loader");
 
     // Optional initramfs from the ESP, served to the kernel stub via LoadFile2.
     // The small layout has no initrd staging buffer.
@@ -467,7 +467,7 @@ fn loadEfiFile(
     if (initrd_buf.len != 0) {
         if (filesystem.readFile(initrd_path, initrd_buf)) |in| {
             console.out.print("[boot] initrd: {d} bytes from {s}\n", .{ in, initrd_path }) catch {};
-            tpm.measure(tpm.PCR_BOOT_LOADER, initrd_buf[0..in], "initrd");
+            measure.measure(measure.PCR_BOOT_LOADER, initrd_buf[0..in], "initrd");
             initrd.install(initrd_buf[0..in]);
         } else {
             _ = reportTooLarge(initrd_path, initrd_buf.len);
@@ -553,10 +553,10 @@ fn loadExtlinux(sd: storage.Device, part: block.Partition, filesystem: fs.Fs, bu
 
     publish(sd, part);
     uefi.setLoadOptions(options);
-    tpm.measure(tpm.PCR_BOOT_CONFIG, config_path, "boot path");
-    tpm.measure(tpm.PCR_BOOT_CONFIG, text, "extlinux config");
-    if (entry.append) |args| tpm.measure(tpm.PCR_BOOT_CONFIG, args, "kernel command line");
-    tpm.measure(tpm.PCR_BOOT_LOADER, kernel, "kernel");
+    measure.measure(measure.PCR_BOOT_CONFIG, config_path, "boot path");
+    measure.measure(measure.PCR_BOOT_CONFIG, text, "extlinux config");
+    if (entry.append) |args| measure.measure(measure.PCR_BOOT_CONFIG, args, "kernel command line");
+    measure.measure(measure.PCR_BOOT_LOADER, kernel, "kernel");
 
     if (entry.append) |args|
         console.out.print("[boot] extlinux: append {s}\n", .{args}) catch {};
@@ -632,6 +632,6 @@ fn loadInitrd(filesystem: fs.Fs, path: []const u8, kernel: pe.Loaded) void {
         return;
     };
     console.out.print("[boot] extlinux: initrd {s}, {d} bytes\n", .{ path, n }) catch {};
-    tpm.measure(tpm.PCR_BOOT_LOADER, dst[0..n], "initrd");
+    measure.measure(measure.PCR_BOOT_LOADER, dst[0..n], "initrd");
     initrd.install(dst[0..n]);
 }
