@@ -26,6 +26,11 @@ pub fn bgrt(image_address: u64, x: u32, y: u32) structs.BgrtBody {
     return .{ .status = 1, .image_address = image_address, .offset_x = x, .offset_y = y };
 }
 
+/// CCEL body for an event log of `log_len` bytes at `log_address`.
+pub fn ccel(log_address: u64, log_len: u64) structs.CcelBody {
+    return .{ .log_area_minimum_length = log_len, .log_area_start_address = log_address };
+}
+
 /// MCFG body: the ECAM region at `ecam_base` for segment 0, buses 0 to `end_bus`.
 pub fn mcfg(ecam_base: u64, end_bus: u8) structs.McfgBody {
     return .{ .base = ecam_base, .segment = 0, .start_bus = 0, .end_bus = end_bus };
@@ -207,6 +212,15 @@ test "the BGRT body names a BMP that is on the screen" {
         140, 0, 0, 0, // offset y
     };
     try std.testing.expectEqualSlices(u8, &expected, std.mem.asBytes(&body));
+}
+
+test "ccel body gives the log length and then its address" {
+    const body = ccel(0x8000_1000, 16384);
+    const b = std.mem.asBytes(&body);
+    try std.testing.expectEqual(@as(usize, 20), b.len);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, b[0..4]);
+    try std.testing.expectEqual(@as(u64, 16384), std.mem.readInt(u64, b[4..12], .little));
+    try std.testing.expectEqual(@as(u64, 0x8000_1000), std.mem.readInt(u64, b[12..20], .little));
 }
 
 test "the MCFG body names one ECAM region for segment 0 from bus 0" {

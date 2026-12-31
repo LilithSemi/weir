@@ -20,6 +20,7 @@ const tables = @import("tables.zig");
 const structs = @import("structs.zig");
 const conduit = @import("conduit");
 const early_display = @import("../display/early.zig");
+const measure = @import("../measure/measure.zig");
 
 /// Build the table set referencing `dsdt` (raw AML) and report a summary. No
 /// paging here, so virtual == physical and the pool base is a plain address.
@@ -313,7 +314,7 @@ fn build(dsdt: ?[]const u8) !void {
         break :blk try b.addTable("SPCR", std.mem.asBytes(&spcr), 2);
     } else 0;
     // With no SPCR, the next table takes its entry.
-    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0, 0 };
+    var entries = [_]u64{ fadt_phys, madt_phys, rhct_phys, pptt_phys, spcr_phys, 0, 0, 0, 0, 0 };
     var count: usize = if (soc.spcr) 5 else 4;
     if (dsdt != null) if (try cppcSsdt(&b)) |phys| {
         entries[count] = phys;
@@ -322,6 +323,11 @@ fn build(dsdt: ?[]const u8) !void {
     if (try pciHost(&b)) |pci_phys| {
         entries[count..][0..2].* = pci_phys;
         count += 2;
+    }
+    // The log comes before the splash, so the BMP cannot take its pool space.
+    if (ccelTable(&b)) |ccel_phys| {
+        entries[count] = ccel_phys;
+        count += 1;
     }
     if (bootGraphics(&b)) |bgrt_phys| {
         entries[count] = bgrt_phys;
@@ -436,6 +442,23 @@ fn bootGraphics(b: *almanac.Builder) ?u64 {
     const table_phys = b.addTable("BGRT", std.mem.asBytes(&body), 1) catch return null;
     console.out.print("[acpi] BGRT @ {x}, image @ {x}\n", .{ table_phys, image_phys }) catch {};
     return table_phys;
+}
+
+// The CC event log and the final events table sit in the ACPI pool, so the OS
+// can read them after ExitBootServices.
+var ccel_log: [16384]u8 = @splat(0);
+var ccel_final: [4096]u8 = @splat(0);
+
+fn ccelTable(b: *almanac.Builder) ?u64 {
+    if (measure.backend != .albion) return null;
+    const log_phys = b.addRaw(&ccel_log) catch return null;
+    const final_phys = b.addRaw(&ccel_final) catch return null;
+    const body = tables.ccel(log_phys, ccel_log.len);
+    const phys = b.addTable("CCEL", std.mem.asBytes(&body), 1) catch return null;
+    measure.setLogArea(@intCast(log_phys), ccel_log.len);
+    measure.setFinalArea(@intCast(final_phys), ccel_final.len);
+    console.out.print("[acpi] CCEL @ {x}, log @ {x} ({d} bytes)\n", .{ phys, log_phys, ccel_log.len }) catch {};
+    return phys;
 }
 
 fn reportChecksums(rsdp_phys: u64, xsdt_phys: u64, fadt_phys: u64) void {

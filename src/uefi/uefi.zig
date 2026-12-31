@@ -34,6 +34,7 @@ const acpi_qemu = @import("../acpi/qemu.zig");
 const mem = @import("../mem.zig");
 const measure = @import("../measure/measure.zig");
 const tcg2 = @import("../tpm/tcg2.zig");
+const cc_measure = @import("cc_measure.zig");
 const time = @import("../time.zig");
 const copy_mem = @import("copy_mem.zig");
 const config = @import("../config.zig");
@@ -1837,6 +1838,14 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         config_count += 1;
     }
 
+    if (measure.isAvailable()) if (measure.finalEventsTable()) |addr| {
+        config_table[config_count] = .{
+            .vendor_guid = cc_measure.FINAL_EVENTS_GUID,
+            .vendor_table = @ptrFromInt(addr),
+        };
+        config_count += 1;
+    };
+
     system_table = .{
         .hdr = .{
             .signature = tables.SystemTable.signature,
@@ -1867,9 +1876,12 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
     // and the RISC-V boot protocol.
     addProtocol(image_handle, &uefi.protocol.LoadedImage.guid, &loaded_image);
     addProtocol(null, &RISCV_BOOT_GUID, &riscv_boot);
-    // EFI_TCG2_PROTOCOL so the bootloader can measure into the same event log
-    // and read it back for attestation.
-    if (measure.isAvailable()) tcg2.install();
+    // The boot loader measures into the same event log, through TCG2 with a
+    // TPM and through the CC measurement protocol with Albion.
+    if (measure.isAvailable()) switch (measure.backend) {
+        .tpm => tcg2.install(),
+        .albion => cc_measure.install(),
+    };
     // Install a whole-disk Block I/O only if the boot manager has not already
     // published the ESP partition as its own volume. Two Block I/O views of the
     // same data collide in a bootloader's unique-sector matching.

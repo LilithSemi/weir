@@ -92,6 +92,24 @@ pub const Log = struct {
     }
 };
 
+/// The final events table: a u64 version and a u64 event count, then events
+/// in the log format with no Spec ID event.
+pub const FinalEvents = struct {
+    area: []u8,
+    log: Log,
+
+    pub fn init(area: []u8) FinalEvents {
+        std.mem.writeInt(u64, area[0..8], 1, .little);
+        std.mem.writeInt(u64, area[8..16], 0, .little);
+        return .{ .area = area, .log = .bare(area[16..]) };
+    }
+
+    pub fn append(self: *FinalEvents, index: u32, event_type: u32, digest: *const [digest_len]u8, event: []const u8) void {
+        self.log.append(index, event_type, digest, event);
+        std.mem.writeInt(u64, self.area[8..16], self.log.events, .little);
+    }
+};
+
 /// Folds the events of `index` in a log that starts with the Spec ID event,
 /// as a register that starts at zeros and takes SHA-256(old, digest) for each
 /// event. Gives null for a log that this file did not write.
@@ -151,6 +169,36 @@ test "log marks an event that does not fit" {
     log.append(0, EV_POST_CODE, &digest, "x");
     try testing.expect(log.truncated);
     try testing.expectEqual(@as(u32, 0), log.events);
+}
+
+test "final events start at version 1 with no events" {
+    var area: [64]u8 = @splat(0xff);
+    _ = FinalEvents.init(&area);
+    try testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, area[0..8], .little));
+    try testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, area[8..16], .little));
+}
+
+test "final events take an event after the start and count it" {
+    var buf: [256]u8 = undefined;
+    var area: [256]u8 = undefined;
+    var log = Log.init(&buf);
+    var final = FinalEvents.init(&area);
+    const digest: [digest_len]u8 = @splat(3);
+    log.append(1, EV_POST_CODE, &digest, "x");
+    final.append(1, EV_POST_CODE, &digest, "x");
+    try testing.expectEqual(@as(u32, 1), log.events);
+    try testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, area[8..16], .little));
+    try testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, area[16..20], .little));
+    try testing.expectEqualSlices(u8, &digest, area[16 + 14 ..][0..digest_len]);
+}
+
+test "a full final area truncates and does not count the event" {
+    var area: [16 + event_header_len]u8 = undefined;
+    var final = FinalEvents.init(&area);
+    const digest: [digest_len]u8 = @splat(4);
+    final.append(1, EV_POST_CODE, &digest, "x");
+    try testing.expect(final.log.truncated);
+    try testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, area[8..16], .little));
 }
 
 test "replay folds only the events of one index" {

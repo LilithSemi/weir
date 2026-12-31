@@ -36,6 +36,16 @@ pub const BgrtBody = extern struct {
     offset_y: u32 align(1),
 };
 
+/// The body of the CC event log table. Albion is none of the CC types that
+/// ACPI names, so the type is 0.
+pub const CcelBody = extern struct {
+    cc_type: u8 = 0,
+    cc_subtype: u8 = 0,
+    reserved: u16 align(1) = 0,
+    log_area_minimum_length: u64 align(1),
+    log_area_start_address: u64 align(1),
+};
+
 /// SPCR revision 2 body.
 pub const SpcrBody = extern struct {
     /// 0: full 16550.
@@ -239,6 +249,7 @@ comptime {
     checkLayout(Gas, 12);
     checkLayout(SpcrBody, 44);
     checkLayout(BgrtBody, 20);
+    checkLayout(CcelBody, 20);
     checkLayout(McfgBody, 24);
     checkLayout(PpttProcessor, 20);
     checkLayout(PpttCache, 28);

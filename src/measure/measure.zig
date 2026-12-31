@@ -46,6 +46,26 @@ pub fn setLogArea(addr: usize, len: usize) void {
     log_area = @as([*]u8, @ptrFromInt(addr))[0..len];
 }
 
+// After the first GetEventLog, events also go here. The table is a version
+// and an event count, then the events.
+var final: ?log_format.FinalEvents = null;
+var final_started = false;
+
+pub fn setFinalArea(addr: usize, len: usize) void {
+    if (len < 512 or addr == 0) return;
+    final = .init(@as([*]u8, @ptrFromInt(addr))[0..len]);
+}
+
+/// The CC GetEventLog gives the log up to now. Later events also go to the
+/// final events table.
+pub fn startFinalEvents() void {
+    final_started = final != null;
+}
+
+pub fn finalEventsTable() ?usize {
+    return if (final) |f| @intFromPtr(f.area.ptr) else null;
+}
+
 pub fn init() void {
     switch (backend) {
         .tpm => if (!tpm.init()) return,
@@ -96,6 +116,7 @@ pub fn logExtendIndex(index: u32, event_type: u32, digest: *const [32]u8, event:
     if (!available) return false;
     if (!backendExtend(index, digest)) return false;
     log.append(index, event_type, digest, event);
+    if (final_started) final.?.append(index, event_type, digest, event);
     return true;
 }
 
