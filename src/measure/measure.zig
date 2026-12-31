@@ -5,6 +5,7 @@ const std = @import("std");
 const console = @import("../console/console.zig");
 const tpm = @import("../tpm/tpm.zig");
 const log_format = @import("log.zig");
+const authenticode = @import("authenticode.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -100,6 +101,24 @@ pub fn measureTyped(pcr: u32, event_type: u32, data: []const u8, desc: []const u
     var digest: [32]u8 = undefined;
     Sha256.hash(data, &digest, .{});
     measureDigest(pcr, event_type, &digest, data.len, desc);
+}
+
+/// Measures a PE image by its Authenticode hash, so a tool can give the value
+/// from the file. Bytes that are not a PE image get a plain SHA-256.
+pub fn measureImage(pcr: u32, event_type: u32, image: []const u8, desc: []const u8) void {
+    if (!available) return;
+    var digest: [32]u8 = undefined;
+    authenticode.hash(image, &digest) catch Sha256.hash(image, &digest, .{});
+    measureDigest(pcr, event_type, &digest, image.len, desc);
+}
+
+/// An image from LoadImage. A driver goes to PCR 2 and an application to PCR 4.
+pub fn loadedImage(image: []const u8) void {
+    if (authenticode.isDriver(image)) {
+        measureImage(PCR_DRIVER, EV_EFI_BOOT_SERVICES_DRIVER, image, "efi driver");
+    } else {
+        measureImage(PCR_BOOT_LOADER, EV_EFI_BOOT_SERVICES_APPLICATION, image, "efi application");
+    }
 }
 
 fn measureDigest(pcr: u32, event_type: u32, digest: *const [32]u8, len: usize, desc: []const u8) void {

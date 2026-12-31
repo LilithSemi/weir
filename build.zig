@@ -833,6 +833,13 @@ pub fn build(b: *std.Build) void {
     });
     fat_delete_test_mod.addImport("conduit", conduit_host);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fat_delete_test_mod })).step);
+    const authenticode_test_mod = b.createModule(.{
+        .root_source_file = b.path("test/pe/authenticode_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    authenticode_test_mod.addAnonymousImport("authenticode", .{ .root_source_file = b.path("src/measure/authenticode.zig") });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = authenticode_test_mod })).step);
     const update_test_mod = b.createModule(.{
         .root_source_file = b.path("src/update/serial.zig"),
         .target = b.graph.host,

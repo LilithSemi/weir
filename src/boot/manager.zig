@@ -290,7 +290,7 @@ fn loadApp(path: []const u8, name: []const u8) ?pe.Loaded {
     console.out.print("[boot] {s}: {s} from the apps volume, {d} bytes\n", .{ name, path, bytes.len }) catch {};
     uefi.setBootDevice(apps);
     measure.measure(measure.PCR_BOOT_CONFIG, path, "boot path");
-    measure.measure(measure.PCR_BOOT_LOADER, bytes, "boot loader");
+    measure.measureImage(measure.PCR_BOOT_LOADER, measure.EV_EFI_BOOT_SERVICES_APPLICATION, bytes, "boot loader");
     return loaded;
 }
 
@@ -458,7 +458,7 @@ fn loadEfiFile(
     // Measure the boot loader into PCR 4 before Weir runs it. This is the root of
     // the measured-boot chain Weir contributes. The loader then measures what it
     // loads through the TCG2 protocol.
-    measure.measure(measure.PCR_BOOT_LOADER, buf[0..n], "boot loader");
+    measure.measureImage(measure.PCR_BOOT_LOADER, measure.EV_EFI_BOOT_SERVICES_APPLICATION, buf[0..n], "boot loader");
 
     // Optional initramfs from the ESP, served to the kernel stub via LoadFile2.
     // The small layout has no initrd staging buffer.
@@ -556,7 +556,7 @@ fn loadExtlinux(sd: storage.Device, part: block.Partition, filesystem: fs.Fs, bu
     measure.measure(measure.PCR_BOOT_CONFIG, config_path, "boot path");
     measure.measure(measure.PCR_BOOT_CONFIG, text, "extlinux config");
     if (entry.append) |args| measure.measure(measure.PCR_BOOT_CONFIG, args, "kernel command line");
-    measure.measure(measure.PCR_BOOT_LOADER, kernel, "kernel");
+    measure.measureImage(measure.PCR_BOOT_LOADER, measure.EV_EFI_BOOT_SERVICES_APPLICATION, kernel, "kernel");
 
     if (entry.append) |args|
         console.out.print("[boot] extlinux: append {s}\n", .{args}) catch {};

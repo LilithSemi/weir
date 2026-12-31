@@ -543,7 +543,7 @@ fn patchMemorySize(tree: []u8) void {
 /// Load a PE EFI application and run it as the first image. Returns when the
 /// load fails or the image returns.
 fn runPe(image: []const u8, hartid: usize, dtb: usize) void {
-    measure.measure(measure.PCR_BOOT_LOADER, image, "boot loader");
+    measure.measureImage(measure.PCR_BOOT_LOADER, measure.EV_EFI_BOOT_SERVICES_APPLICATION, image, "boot loader");
     const loaded = pe.load(image) catch |err| {
         console.err.print("[uefi] PE load failed: {s}\n", .{@errorName(err)}) catch {};
         return;
