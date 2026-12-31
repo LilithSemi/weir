@@ -21,8 +21,8 @@
             .hash = "phantom-0.1.0-HsUDTJrVUAAzcpdIkiYwqfYwQU11FuT-0Q0IK6AM-T2b",
         },
         .mirage = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/mirage#b70b2f02acaa5846d6068ca6524ede9a57fa0bce",
-            .hash = "mirage-0.1.0-ORLT6EC8HADsy-3KLbseTsqnHOFkSdzy2LT6BJJcZpME",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/mirage#0be843151426676ed8736dd696cda30e0ded79b2",
+            .hash = "mirage-0.1.0-ORLT6Gq-JwCOuy50sSVq4DG558u348klaEyrPNTVZ0oA",
         },
     },
     .paths = .{""},
