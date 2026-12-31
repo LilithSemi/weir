@@ -5,6 +5,7 @@
 const std = @import("std");
 const uefi = std.os.uefi;
 const measure = @import("../measure/measure.zig");
+const event_header = @import("../measure/event.zig");
 const tpm2 = @import("tpm2.zig");
 const handledb = @import("../uefi/handledb.zig");
 
@@ -81,35 +82,28 @@ fn getEventLog(
     return ok;
 }
 
-// EFI_TCG2_EVENT is packed: Size(u32) Header{HeaderSize(u32) HeaderVersion(u16)
-// PCRIndex(u32) EventType(u32)} Event[]. PCRIndex at 10, EventType at 14, data
-// at 18.
-const HLEE_EXTEND_ONLY: u64 = 0x0000000000000001;
-
 fn hashLogExtendEvent(
     _: *Protocol,
     flags: u64,
     data: u64,
     data_len: u64,
-    event: [*]u8,
+    event: ?[*]u8,
 ) callconv(.c) usize {
     if (!measure.isAvailable()) return @backingInt(Status.device_error);
-    const size = std.mem.readInt(u32, event[0..4], .little);
-    if (size < 18) return @backingInt(Status.invalid_parameter);
-    const pcr = std.mem.readInt(u32, event[10..14], .little);
-    const event_type = std.mem.readInt(u32, event[14..18], .little);
-    const event_data = event[18..size];
+    const parsed = event_header.parse(@intFromPtr(event), @intCast(data), @intCast(data_len)) catch |err| return switch (err) {
+        error.InvalidParameter => @backingInt(Status.invalid_parameter),
+        error.Unsupported => @backingInt(Status.unsupported),
+    };
 
     var digest: [tpm2.SHA256_LEN]u8 = undefined;
-    const src: [*]const u8 = @ptrFromInt(@as(usize, @intCast(data)));
-    measure.hash(src[0..@intCast(data_len)], &digest);
+    event_header.digest(flags, parsed.data, &digest) catch return @backingInt(Status.unsupported);
 
-    const want_log = flags & HLEE_EXTEND_ONLY == 0;
+    const want_log = flags & event_header.flag_extend_only == 0;
     if (want_log) {
-        if (!measure.logExtend(pcr, event_type, &digest, event_data))
+        if (!measure.logExtend(parsed.index, parsed.event_type, &digest, parsed.event))
             return @backingInt(Status.device_error);
     } else {
-        if (!measure.extendOnly(pcr, &digest)) return @backingInt(Status.device_error);
+        if (!measure.extendOnly(parsed.index, &digest)) return @backingInt(Status.device_error);
     }
     return ok;
 }

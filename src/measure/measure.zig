@@ -180,10 +180,6 @@ fn measureDigest(pcr: u32, event_type: u32, digest: *const [32]u8, len: usize, d
     console.out.writeAll("...\n") catch {};
 }
 
-pub fn hash(data: []const u8, out: *[32]u8) void {
-    Sha256.hash(data, out, .{});
-}
-
 extern var __rodata_end: u8;
 
 /// Measures the code and rodata of Weir into PCR 0, when no earlier stage did.
