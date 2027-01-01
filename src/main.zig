@@ -32,6 +32,7 @@ const cpu = @import("arch/riscv/cpu.zig");
 const clint = @import("arch/riscv/clint.zig");
 const reset = @import("sbi/reset.zig");
 const reports = @import("sbi/reports.zig");
+const hwtest = @import("hwtest/hwtest.zig");
 const soc = @import("soc");
 const update_serial = @import("update/serial.zig");
 const update_uart = @import("update/uart.zig");
@@ -586,10 +587,26 @@ fn runFirst(loaded: pe.Loaded, hartid: usize, dtb: usize) void {
     measure.beforeFirstProgram(tree);
     const status = privilege.runSupervisor(@intFromPtr(&uefi.runFirst), @intFromPtr(uefi.imageHandle()), table);
     pci.returnSelftest();
-    console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
+    const wait = config.hwtest and hwtest.takeWait();
+    if (!wait) console.out.print("[boot] the image returned status {x}, trying the next entry\n", .{status}) catch {};
     uefi.reset();
     boot_vars.clearBootCurrent();
     if (config.initrd) |img| initrd.install(img);
+    if (wait) hostWait(hartid, dtb);
+}
+
+/// The hwtest app asked for the host. RCP serves the result record. With no
+/// RCP the board halts, and the result line is the last line.
+fn hostWait(hartid: usize, dtb: usize) void {
+    if (config.rcp) if (rcpDevice()) |d| {
+        console.out.writeAll("[hwtest] waiting for the host on rcp\n") catch {};
+        switch (rcp.run(d)) {
+            .shell => return runShell(hartid, dtb),
+        }
+    };
+    console.out.writeAll("[hwtest] no rcp, the board halts\n") catch {};
+    if (hwtest.stored()) |r| r.resultLine(console.out) catch {};
+    cpu.halt();
 }
 
 /// A Linux Image or an ELF payload runs with no boot services, so the reports

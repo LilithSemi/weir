@@ -35,6 +35,7 @@ const mem = @import("../mem.zig");
 const measure = @import("../measure/measure.zig");
 const tcg2 = @import("../tpm/tcg2.zig");
 const cc_measure = @import("cc_measure.zig");
+const hwtest_uefi = @import("hwtest.zig");
 const time = @import("../time.zig");
 const copy_mem = @import("copy_mem.zig");
 const config = @import("../config.zig");
@@ -1603,6 +1604,11 @@ pub fn bootPages() *page_alloc.PageAllocator {
     return &pages;
 }
 
+/// True when the range is AllocatePages memory of a caller in full.
+pub fn callerPages(addr: usize, len: usize) bool {
+    return pages.ownedBy(addr, len, .caller);
+}
+
 // Unpacked apps are boot services data in whole pages that Weir owns.
 const unpack_vtable: std.mem.Allocator.VTable = .{
     .alloc = unpackAlloc,
@@ -1887,6 +1893,7 @@ pub fn prepare(dtb: usize, hartid: usize, image_base: usize, image_size: usize) 
         .tpm => tcg2.install(),
         .albion => cc_measure.install(),
     };
+    if (config.hwtest) hwtest_uefi.install();
     // Install a whole-disk Block I/O only if the boot manager has not already
     // published the ESP partition as its own volume. Two Block I/O views of the
     // same data collide in a bootloader's unique-sector matching.

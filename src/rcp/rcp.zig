@@ -14,6 +14,7 @@ const ctrl_proto = @import("ctrl_proto.zig");
 const server = @import("server.zig");
 const tcp_port = @import("tcp_port.zig");
 const hwtest = @import("../hwtest/hwtest.zig");
+const config = @import("../config.zig");
 
 /// The image has the net code only when the tree has an Ethernet MAC.
 const net_on = soc.eth != null;
@@ -71,7 +72,7 @@ pub fn run(dev: ctrl_proto.Device) Exit {
     const devices = storage.devices();
     for (devices, 0..) |d, i| blocks[i] = d.dev;
     served = blocks[0..devices.len];
-    srv.init(.{ .dev = dev }, served, .{ .result = hwtest.published });
+    srv.init(.{ .dev = dev }, served, .{ .result = if (config.hwtest) hwtest.published else null });
     console.out.print("[rcp] the host asked for rcp, serving {d} block devices on the jtag chain\n", .{devices.len}) catch {};
 
     var last_len: usize = 0;
@@ -177,7 +178,7 @@ const Net = struct {
             .abort_fn = abortConn,
             .info_fn = tcpInfo,
             .generation = stack.tcp.generation,
-        }, served, .{ .token = req.token, .result = hwtest.published });
+        }, served, .{ .token = req.token, .result = if (config.hwtest) hwtest.published else null });
         session = req;
         reply = .{
             .ip = core.ipv4.toInt(cfg.ip),

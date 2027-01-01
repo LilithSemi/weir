@@ -103,6 +103,14 @@ pub fn cidInfo(idx: usize) Cid {
     return devs[idx].cidInfo();
 }
 
+/// The host index of the controller at `base`.
+pub fn hostIndex(base: u64) ?usize {
+    for (soc.sdhci_controllers, 0..) |ctrl, i| {
+        if (ctrl.base == base) return i;
+    }
+    return null;
+}
+
 /// How to address the card on host `idx`.
 pub const CardAddress = struct { rca: u32, high_capacity: bool };
 

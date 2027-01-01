@@ -326,6 +326,20 @@ pub fn TaggedAllocator(comptime free_capacity: usize, comptime tag_capacity: usi
             return default_tag;
         }
 
+        /// True when every unit of the range is allocated with the owner `owner`.
+        pub fn ownedBy(self: *const Self, addr: usize, size: usize, owner: Owner) bool {
+            const end = std.math.add(usize, addr, size) catch return false;
+            if (size == 0 or addr < self.base or end > self.end) return false;
+            var at = addr;
+            for (self.tags[0..self.tag_count]) |t| {
+                if (t.end <= at) continue;
+                if (t.start > at or t.tag.owner != owner) return false;
+                if (t.end >= end) return true;
+                at = t.end;
+            }
+            return false;
+        }
+
         /// All of the managed range in address order, each unit once.
         pub fn walk(self: *const Self) Walker {
             return .{ .a = self, .pos = self.base };
@@ -1633,4 +1647,17 @@ test "a double free in a chunk with many holes is rejected" {
     try testing.expect(!pool.free(blocks[41]));
     try testing.expectEqual(free_before, pool.chunks[0].freeBytes());
     try testing.expectEqual(@as(usize, 41), holeCount(&pool.chunks[0]));
+}
+
+test "ownedBy is true only for a range that one owner holds in full" {
+    var a: PageAllocator = .init(0x8000_0000, 0x8010_0000);
+    const caller: Tag = .{ .kind = .loader_data, .owner = .caller };
+    const mine = a.alloc(4 * page_size, page_size, std.math.maxInt(usize), caller).?;
+    const theirs = a.alloc(page_size, page_size, std.math.maxInt(usize), default_tag).?;
+    try testing.expect(a.ownedBy(mine, 4 * page_size, .caller));
+    try testing.expect(a.ownedBy(mine + 100, 256, .caller));
+    try testing.expect(!a.ownedBy(mine, 5 * page_size, .caller));
+    try testing.expect(!a.ownedBy(theirs, 16, .caller));
+    try testing.expect(!a.ownedBy(mine, 0, .caller));
+    try testing.expect(!a.ownedBy(theirs + page_size, 16, .caller));
 }

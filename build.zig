@@ -189,6 +189,8 @@ const TestFlags = struct {
         dtb: std.Build.LazyPath,
         options: *std.Build.Step.Options,
     } = null,
+    /// The build options of the test firmware, in place of the ones of the build.
+    options: ?*std.Build.Step.Options = null,
 };
 
 /// Builds the firmware of `mod` with `apps` as its apps volume.
@@ -213,6 +215,7 @@ fn testFirmware(
             (flags.guard_selftest and std.mem.eql(u8, key, "pci_options")) or
             (flags.capsule_test_region and std.mem.eql(u8, key, "capsule_options")) or
             (flags.board_info != null and std.mem.eql(u8, key, "board_info")) or
+            (flags.options != null and std.mem.eql(u8, key, "build_options")) or
             (flags.tree != null and (std.mem.eql(u8, key, "soc") or
                 std.mem.eql(u8, key, "weir_dtb") or std.mem.eql(u8, key, "build_options")));
         if (!replaced) test_mod.addImport(key, entry.value_ptr.*);
@@ -222,6 +225,7 @@ fn testFirmware(
         test_mod.addAnonymousImport("weir_dtb", .{ .root_source_file = tree.dtb });
         test_mod.addOptions("build_options", tree.options);
     }
+    if (flags.tree == null) if (flags.options) |o| test_mod.addOptions("build_options", o);
     test_mod.addAnonymousImport("weir_apps", .{ .root_source_file = apps });
     if (flags.board_info) |p| test_mod.addAnonymousImport("board_info", .{ .root_source_file = p });
     if (flags.guard_selftest) {
@@ -307,7 +311,7 @@ fn mirageImage(
 ) void {
     const soc = socModule(b, ctx.target, ctx.optimize, ctx.conduit_mod, tree);
     var tree_flags = flags;
-    tree_flags.tree = .{ .soc = soc.soc, .dtb = tree, .options = ctx.tree_options };
+    tree_flags.tree = .{ .soc = soc.soc, .dtb = tree, .options = flags.options orelse ctx.tree_options };
     const ld = genLd(b, ctx.ld_gen, tree, "main", null);
     const firmware = testFirmware(b, ctx.mod, ld, b.fmt("weir-mirage-{s}", .{name}), apps, tree_flags);
     const pack = b.addRunArtifact(ctx.packer);
@@ -454,6 +458,10 @@ pub fn build(b: *std.Build) void {
     const boot_splash = b.option(std.Build.LazyPath, "boot-splash", "BMP image drawn at the center of each display at boot") orelse b.path("assets/boot-splash.bmp");
 
     const app_names = b.option([]const []const u8, "apps", "In-tree apps to embed") orelse &[_][]const u8{ "shell", "bootmgr" };
+    // A firmware with hwtest in -Dapps has the hwtest protocol.
+    const hwtest = for (app_names) |name| {
+        if (std.mem.eql(u8, name, "hwtest")) break true;
+    } else false;
     const app_files = b.option([]const std.Build.LazyPath, "app-files", "Prebuilt .efi files to embed as EFI\\apps\\<basename>") orelse &.{};
     const startup_nsh = b.option(std.Build.LazyPath, "startup-nsh", "File to embed as startup.nsh");
 
@@ -556,11 +564,22 @@ pub fn build(b: *std.Build) void {
     }
 
     // The options of a firmware with its own tree differ only in `has_dtb`.
+    // The hwtest test firmware adds the protocol, an apps volume and, with a
+    // tree, RCP.
     const options = b.addOptions();
     const tree_options = b.addOptions();
-    for ([_]*std.Build.Step.Options{ options, tree_options }, [_]bool{ dtb_path != null, true }) |opts, has_dtb| {
+    const hwtest_options = b.addOptions();
+    const hwtest_tree_options = b.addOptions();
+    const option_sets = [_]struct { opts: *std.Build.Step.Options, has_dtb: bool, hwtest: bool, rcp: bool }{
+        .{ .opts = options, .has_dtb = dtb_path != null, .hwtest = hwtest, .rcp = rcp },
+        .{ .opts = tree_options, .has_dtb = true, .hwtest = hwtest, .rcp = rcp },
+        .{ .opts = hwtest_options, .has_dtb = dtb_path != null, .hwtest = true, .rcp = rcp },
+        .{ .opts = hwtest_tree_options, .has_dtb = true, .hwtest = true, .rcp = true },
+    };
+    for (option_sets) |set| {
+        const opts = set.opts;
         opts.addOption(bool, "has_aml", aml_path != null);
-        opts.addOption(bool, "has_dtb", has_dtb);
+        opts.addOption(bool, "has_dtb", set.has_dtb);
         opts.addOption(bool, "has_payload", has_payload);
         opts.addOption(bool, "has_pe_app", pe_app_path != null);
         opts.addOption(bool, "disk_boot", disk_boot);
@@ -572,8 +591,9 @@ pub fn build(b: *std.Build) void {
         opts.addOption(bool, "rt_selftest", rt_selftest);
         opts.addOption(bool, "serial_update", serial_update);
         opts.addOption(bool, "netboot_first", netboot_first);
-        opts.addOption(bool, "rcp", rcp);
-        opts.addOption(bool, "has_apps", app_count > 0);
+        opts.addOption(bool, "rcp", set.rcp);
+        opts.addOption(bool, "has_apps", app_count > 0 or set.hwtest != hwtest);
+        opts.addOption(bool, "hwtest", set.hwtest);
     }
 
     const mod = b.createModule(.{

@@ -43,5 +43,8 @@ pub const serial_update: bool = options.serial_update;
 /// the `river,ctrl-proto` device.
 pub const rcp: bool = options.rcp;
 
+/// When true, Weir installs the hwtest protocol. `hwtest` in -Dapps sets it.
+pub const hwtest: bool = options.hwtest;
+
 /// When true, the netboot comes before the block devices of the board.
 pub const netboot_first: bool = options.netboot_first;
