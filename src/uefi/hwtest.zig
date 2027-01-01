@@ -53,6 +53,8 @@ fn deviceInfo(dev: u32, out: *abi.DeviceInfo) callconv(.c) Status {
         out.harbor_sd = 1;
         out.has_cid = 1;
         out.cid = sdhci.cidInfo(idx).raw;
+        out.has_csd = 1;
+        out.csd = sdhci.Cid.fromR2(sdhci.csd(idx)).raw;
     };
     return .success;
 }
@@ -97,13 +99,72 @@ fn sdDma(dev: u32, lba: u64, count: u32, buf: [*]u8, mode: abi.Mode) callconv(.c
     const idx = (if (d.kind == .sdhci) sdhci.hostIndex(d.base) else null) orelse return .unsupported;
     if (!inRange(d, lba, count)) return .invalid_parameter;
     const len = @as(usize, count) * d.dev.block_size;
+    if (@intFromPtr(buf) % 4 != 0 or @intFromPtr(buf) +% len > 1 << 32) return .invalid_parameter;
     if (!core.callerPages(@intFromPtr(buf) -% abi.near, len + 2 * abi.near)) return .access_denied;
     return raw(idx, lba, count, buf, mode);
 }
 
+/// The most blocks of one ADMA transfer in conduit.
+const chunk_blocks = 16;
+
+/// What the CPU does on the lines of one chunk while its transfer is in flight.
+const Spin = struct {
+    /// The chunk, from `first` to `end`.
+    first: usize,
+    end: usize,
+    /// The bytes that the caller owns, from `lo` to `hi`.
+    lo: usize,
+    hi: usize,
+    mode: abi.Mode,
+    at: usize = 0,
+
+    const lines_per_step = 8;
+
+    fn touch(s: *const Spin, addr: usize) void {
+        const p: *const volatile u8 = @ptrFromInt(std.math.clamp(addr, s.lo, s.hi - 1));
+        _ = p.*;
+    }
+
+    fn step(ctx: ?*anyopaque) void {
+        const s: *Spin = @ptrCast(@alignCast(ctx));
+        switch (s.mode) {
+            .none, _ => {},
+            .read_same => {
+                for (0..lines_per_step) |_| {
+                    s.touch(s.first + s.at);
+                    s.at = (s.at + abi.line) % (s.end - s.first);
+                }
+            },
+            .read_near => {
+                var addr = std.mem.alignBackward(usize, s.first, abi.line) - abi.near;
+                while (addr < s.first) : (addr += abi.line) s.touch(addr);
+                addr = std.mem.alignBackward(usize, s.end, abi.line);
+                const stop = std.mem.alignForward(usize, s.end, abi.line) + abi.near;
+                while (addr < stop) : (addr += abi.line) s.touch(addr);
+            },
+        }
+    }
+};
+
 fn raw(idx: usize, lba: u64, count: u32, buf: [*]u8, mode: abi.Mode) Status {
-    _ = .{ idx, lba, count, buf, mode };
-    return .unsupported;
+    const start = @intFromPtr(buf);
+    const len = @as(usize, count) * 512;
+    var done: u32 = 0;
+    while (done < count) {
+        const n = @min(count - done, chunk_blocks);
+        const first = start + @as(usize, done) * 512;
+        var spin: Spin = .{
+            .first = first,
+            .end = first + @as(usize, n) * 512,
+            .lo = start - abi.near,
+            .hi = start + len + abi.near,
+            .mode = mode,
+        };
+        const busy: sdhci.Busy = .{ .ctx = &spin, .step = Spin.step };
+        if (!sdhci.readRaw(idx, lba + done, n, buf + @as(usize, done) * 512, busy)) return .device_error;
+        done += n;
+    }
+    return .success;
 }
 
 fn publish(r: *const abi.record.Record, wait: u8) callconv(.c) Status {

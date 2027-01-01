@@ -111,6 +111,21 @@ pub fn hostIndex(base: u64) ?usize {
     return null;
 }
 
+pub const Busy = conduit.driver.harbor_sdio.HarborSdio.Busy;
+
+/// A raw ADMA read into `buf` with no bounce and no flush. `busy` runs while
+/// the controller is busy.
+pub fn readRaw(idx: usize, lba: u64, count: u32, buf: [*]u8, busy: ?Busy) bool {
+    if (soc.sdhci_count == 0) unreachable;
+    return devs[idx].readRaw(lba, count, buf, busy);
+}
+
+/// Host `idx`'s CSD words from bring-up.
+pub fn csd(idx: usize) [4]u32 {
+    if (soc.sdhci_count == 0) unreachable;
+    return devs[idx].csd;
+}
+
 /// How to address the card on host `idx`.
 pub const CardAddress = struct { rca: u32, high_capacity: bool };
 
