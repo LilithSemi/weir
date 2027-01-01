@@ -537,18 +537,36 @@ pub fn build(b: *std.Build) void {
             }) },
         },
     }).efi;
+    // hwtest always builds, so a card can carry it as its removable path.
+    const hwtest_efi = app_build.efiWith(b, "hwtest", b.path("apps/hwtest/main.zig"), &.{
+        .{ .name = "hwtest_abi", .module = b.createModule(.{
+            .root_source_file = b.path("src/hwtest/abi.zig"),
+            .target = app_target,
+            .optimize = .ReleaseSmall,
+        }) },
+        .{ .name = "fdt", .module = b.createModule(.{
+            .root_source_file = b.path("apps/fwsetup/fdt.zig"),
+            .target = app_target,
+            .optimize = .ReleaseSmall,
+        }) },
+    });
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(hwtest_efi, .{ .custom = "apps" }, "hwtest.efi").step);
     {
         for (app_names) |name| {
             if (name.len == 0) continue;
             const efi_name = b.fmt("{s}.efi", .{name});
             const efi = if (std.mem.eql(u8, name, "fwsetup"))
                 fwsetup_efi
+            else if (std.mem.eql(u8, name, "hwtest"))
+                hwtest_efi
             else
                 app_build.efi(b, name, b.path(b.fmt("apps/{s}/main.zig", .{name})));
             pack_apps.addArg(b.fmt("EFI\\apps\\{s}", .{efi_name}));
             pack_apps.addFileArg(efi);
-            const install_app = b.addInstallFileWithDir(efi, .{ .custom = "apps" }, efi_name);
-            b.getInstallStep().dependOn(&install_app.step);
+            if (!std.mem.eql(u8, name, "hwtest")) {
+                const install_app = b.addInstallFileWithDir(efi, .{ .custom = "apps" }, efi_name);
+                b.getInstallStep().dependOn(&install_app.step);
+            }
             app_count += 1;
         }
         for (app_files) |file| {
@@ -776,6 +794,7 @@ pub fn build(b: *std.Build) void {
         "apps/hwtest/config.zig",
         "apps/hwtest/dma.zig",
         "apps/hwtest/memtest.zig",
+        "apps/hwtest/report.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",

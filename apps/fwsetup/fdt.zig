@@ -17,6 +17,7 @@ pub const Facts = struct {
     macs: [4][6]u8 = undefined,
     mac_count: u8 = 0,
     wifi: bool = false,
+    serial: []const u8 = "",
 };
 
 /// The facts in `blob`. A built ISA string goes into `isa_buf`. A bad or
@@ -35,6 +36,8 @@ const Node = struct {
     cpus: bool = false,
     harbor_eth: bool = false,
     esp_at: bool = false,
+    root: bool = false,
+    serial: []const u8 = "",
     disabled: bool = false,
     isa: []const u8 = "",
     isa_base: []const u8 = "",
@@ -85,6 +88,7 @@ fn parse(blob: []const u8, isa_buf: []u8) Bad!Facts {
                     if (n.cpus) f.timebase_hz = n.timebase orelse 0;
                     if (n.harbor_eth and !n.disabled) addMac(&f, n.*);
                     if (n.esp_at and !n.disabled) f.wifi = true;
+                    if (n.root) f.serial = n.serial;
                     node = null;
                 }
                 if (token == token_end) {
@@ -99,6 +103,7 @@ fn parse(blob: []const u8, isa_buf: []u8) Bad!Facts {
                 at += std.mem.alignForward(usize, len + 1, 4);
                 depth += 1;
                 node = .{
+                    .root = depth == 1,
                     .cpus = depth == 2 and std.mem.eql(u8, name, "cpus"),
                     .cpu = depth == 3 and in_cpus and (std.mem.eql(u8, name, "cpu") or std.mem.startsWith(u8, name, "cpu@")),
                 };
@@ -127,6 +132,7 @@ fn parse(blob: []const u8, isa_buf: []u8) Bad!Facts {
 
 fn property(n: *Node, name: []const u8, value: []const u8) void {
     const text = std.mem.sliceTo(value, 0);
+    if (std.mem.eql(u8, name, "serial-number")) n.serial = text;
     if (std.mem.eql(u8, name, "compatible")) {
         var it = std.mem.splitScalar(u8, value, 0);
         while (it.next()) |c| {
@@ -245,6 +251,7 @@ fn sampleTree(out: []u8) []u8 {
     var t: TestTree = .{};
     t.begin("");
     t.prop("compatible", "lilith,kc705\x00");
+    t.prop("serial-number", "0x5a17\x00");
     t.begin("cpus");
     t.prop("timebase-frequency", &.{ 0x00, 0x0f, 0x42, 0x40 });
     t.begin("cpu@0");
@@ -287,6 +294,7 @@ test "the facts come from the cpus, the ethernet and the esp-at nodes" {
     try testing.expectEqual(@as(u8, 1), f.mac_count);
     try testing.expectEqualSlices(u8, &.{ 0x02, 0x00, 0x5e, 0x10, 0x20, 0x30 }, &f.macs[0]);
     try testing.expect(f.wifi);
+    try testing.expectEqualStrings("0x5a17", f.serial);
 }
 
 test "the ISA is built from the base and the extensions when riscv,isa is absent" {
