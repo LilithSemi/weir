@@ -23,6 +23,7 @@ const Entries = struct {
     count: u32,
     size: u32,
     index: u32 = 0,
+    failed: bool = false,
     sector: [512]u8 = undefined,
 
     fn init(dev: *const block.Device) ?Entries {
@@ -39,15 +40,21 @@ const Entries = struct {
         };
     }
 
-    /// The next used entry. Null at the end or when a read fails.
+    /// The next used entry. Null at the end, or with `failed` set when an entry block cannot be read.
     fn next(it: *Entries) ?Entry {
         const per_sector = 512 / it.size;
         while (it.index < it.count) {
             const i = it.index;
             it.index += 1;
             if (i % per_sector == 0) {
-                const lba = std.math.add(u64, it.lba, i / per_sector) catch return null;
-                if (!it.dev.readBlocks(lba, 1, &it.sector)) return null;
+                const lba = std.math.add(u64, it.lba, i / per_sector) catch {
+                    it.failed = true;
+                    return null;
+                };
+                if (!it.dev.readBlocks(lba, 1, &it.sector)) {
+                    it.failed = true;
+                    return null;
+                }
             }
             const e = it.sector[(i % per_sector) * it.size ..];
             if (isZero(e[0..16])) continue; // unused entry
@@ -87,6 +94,26 @@ pub fn findPartition(dev: *const block.Device, guid: *const [16]u8) ?block.Parti
         if (std.mem.eql(u8, &e.part.signature, guid)) return e.part;
     }
     return null;
+}
+
+pub const Free = enum { free, overlap, no_gpt };
+
+/// Whether `count` blocks at `lba` are in the usable area of the GPT on `dev`
+/// and outside every partition.
+pub fn freeRange(dev: *const block.Device, lba: u64, count: u64) Free {
+    var sec: [512]u8 = undefined;
+    if (!dev.readBlocks(1, 1, &sec) or !std.mem.eql(u8, sec[0..8], "EFI PART")) return .no_gpt;
+    const first = std.mem.readInt(u64, sec[40..48], .little);
+    const last = std.mem.readInt(u64, sec[48..56], .little);
+    const end = std.math.add(u64, lba, count) catch return .overlap;
+    if (count == 0 or lba < first or end - 1 > last) return .overlap;
+    var it = Entries.init(dev) orelse return .no_gpt;
+    while (it.next()) |e| {
+        const part_end = e.part.base_lba +| e.part.num_blocks;
+        if (lba < part_end and e.part.base_lba < end) return .overlap;
+    }
+    if (it.failed) return .no_gpt;
+    return .free;
 }
 
 const testing = std.testing;
@@ -142,4 +169,82 @@ test "an entry that ends before it starts is skipped" {
     const dev = disk.block();
     try testing.expectEqual(@as(?block.Partition, null), findPartition(&dev, &@as([16]u8, @splat(0xbb))));
     try testing.expectEqual(@as(u32, 1), findEsp(&dev).?.number);
+}
+
+/// A 128 block disk with a usable area of blocks 34 to 94 and one partition at 34 to 59.
+fn scratchDisk(bytes: *[128 * 512]u8) void {
+    @memcpy(bytes[512..][0..8], "EFI PART");
+    std.mem.writeInt(u64, bytes[512 + 40 ..][0..8], 34, .little);
+    std.mem.writeInt(u64, bytes[512 + 48 ..][0..8], 94, .little);
+    std.mem.writeInt(u64, bytes[512 + 72 ..][0..8], 2, .little);
+    std.mem.writeInt(u32, bytes[512 + 80 ..][0..4], 4, .little);
+    std.mem.writeInt(u32, bytes[512 + 84 ..][0..4], 128, .little);
+    testEntry(bytes, 0, basic_data_type, @splat(0xaa), 34, 59);
+}
+
+test "a scratch range must be in the usable area and outside each partition" {
+    var bytes: [128 * 512]u8 = @splat(0);
+    scratchDisk(&bytes);
+    var disk: RamDisk = .{ .bytes = &bytes };
+    const dev = disk.block();
+    try testing.expectEqual(Free.free, freeRange(&dev, 60, 30));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 50, 20));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 90, 10));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 60, 0));
+    try testing.expectEqual(Free.free, freeRange(&dev, 60, 35));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 60, 36));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 59, 1));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 33, 1));
+    @memset(bytes[512..][0..8], 0);
+    try testing.expectEqual(Free.no_gpt, freeRange(&dev, 60, 30));
+}
+
+test "a scratch range must be outside the second partition" {
+    var bytes: [128 * 512]u8 = @splat(0);
+    scratchDisk(&bytes);
+    testEntry(&bytes, 1, basic_data_type, @splat(0xbb), 80, 89);
+    var disk: RamDisk = .{ .bytes = &bytes };
+    const dev = disk.block();
+    try testing.expectEqual(Free.free, freeRange(&dev, 60, 20));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 60, 21));
+    try testing.expectEqual(Free.overlap, freeRange(&dev, 89, 1));
+    try testing.expectEqual(Free.free, freeRange(&dev, 90, 5));
+}
+
+test "an entry with no type is not a partition" {
+    var bytes: [128 * 512]u8 = @splat(0);
+    scratchDisk(&bytes);
+    testEntry(&bytes, 1, @splat(0), @splat(0xbb), 60, 70);
+    var disk: RamDisk = .{ .bytes = &bytes };
+    const dev = disk.block();
+    try testing.expectEqual(Free.free, freeRange(&dev, 60, 30));
+}
+
+test "a failed read of the entries gives no gpt" {
+    var bytes: [128 * 512]u8 = @splat(0);
+    scratchDisk(&bytes);
+    std.mem.writeInt(u64, bytes[512 + 72 ..][0..8], 200, .little);
+    var disk: RamDisk = .{ .bytes = &bytes };
+    const dev = disk.block();
+    try testing.expectEqual(Free.no_gpt, freeRange(&dev, 60, 30));
+}
+
+/// Gives the header at block 1 and zero for each other block, at any LBA.
+fn endlessRead(ctx: ?*anyopaque, lba: u64, count: u32, buf: [*]u8) bool {
+    const header: *const [512]u8 = @ptrCast(ctx);
+    @memset(buf[0 .. @as(usize, count) * 512], 0);
+    if (lba == 1) @memcpy(buf[0..512], header);
+    return true;
+}
+
+test "an entry block past the last LBA gives no gpt" {
+    var header: [512]u8 = @splat(0);
+    @memcpy(header[0..8], "EFI PART");
+    std.mem.writeInt(u64, header[40..48], 34, .little);
+    std.mem.writeInt(u64, header[48..56], 94, .little);
+    std.mem.writeInt(u64, header[72..80], std.math.maxInt(u64), .little);
+    std.mem.writeInt(u32, header[80..84], 8, .little);
+    std.mem.writeInt(u32, header[84..88], 128, .little);
+    const dev: block.Device = .{ .ctx = &header, .block_size = 512, .num_blocks = 128, .read_blocks = endlessRead };
+    try testing.expectEqual(Free.no_gpt, freeRange(&dev, 60, 30));
 }
