@@ -754,6 +754,7 @@ pub fn build(b: *std.Build) void {
         "apps/fwsetup/smbios.zig",
         "apps/fwsetup/text.zig",
         "apps/hwtest/config.zig",
+        "apps/hwtest/memtest.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",
