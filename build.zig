@@ -795,6 +795,7 @@ pub fn build(b: *std.Build) void {
         "apps/hwtest/dma.zig",
         "apps/hwtest/memtest.zig",
         "apps/hwtest/report.zig",
+        "apps/hwtest/sd.zig",
         "apps/shell/env.zig",
         "apps/shell/line.zig",
         "apps/shell/parse.zig",
