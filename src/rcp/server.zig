@@ -25,6 +25,8 @@ pub const ErrCode = proto.ErrCode;
 pub const Options = struct {
     /// Set for a network transport. Then each request waits for a HELLO with this token.
     token: ?[proto.token_len]u8 = null,
+    /// Gives the bytes of the hwtest record for HWTEST_RESULT, or null when there is none.
+    result: ?*const fn () ?[]const u8 = null,
 };
 
 pub const Action = union(enum) {
@@ -87,6 +89,7 @@ pub fn Server(comptime Transport: type) type {
         transport: Transport,
         devices: []const Block,
         token: ?[proto.token_len]u8,
+        result: ?*const fn () ?[]const u8,
         /// False until a HELLO with the token, on a transport with a token.
         open: bool,
         decoder: proto.Decoder,
@@ -111,6 +114,7 @@ pub fn Server(comptime Transport: type) type {
             self.transport = transport;
             self.devices = devices;
             self.token = opts.token;
+            self.result = opts.result;
             self.reset();
         }
 
@@ -231,6 +235,7 @@ pub fn Server(comptime Transport: type) type {
                 .hello => self.hello(frame.payload, action),
                 .blk_stream => self.blkStream(frame.payload, frame.seq),
                 .blk_zero => self.blkZero(frame.payload),
+                .hwtest_result => .{ .ok = if (self.result) |get| get() orelse "" else "" },
                 .ok, .err => .{ .err = .{ .code = .not_a_request, .msg = "not a req" } },
             };
         }
@@ -646,6 +651,21 @@ test "REBOOT mode 2 asks the caller for the shell" {
     test_fake.rx = request(.reboot, 4, "\x02");
     test_fake.rx_at = 0;
     try testing.expectEqual(Action{ .reboot = .{ .mode = .shell } }, test_server.poll());
+}
+
+fn testRecord() ?[]const u8 {
+    return "HWT1 record";
+}
+
+test "HWTEST_RESULT gives the record, or an empty reply when there is none" {
+    setUp();
+    const none = exchange(request(.hwtest_result, 0x000b, "")) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, none.kind);
+    try testing.expectEqual(@as(usize, 0), none.payload.len);
+    test_server.init(&test_fake, &test_devices, .{ .result = testRecord });
+    const got = exchange(request(.hwtest_result, 0x000c, "")) orelse return error.TestExpectedReply;
+    try testing.expectEqual(proto.Type.ok, got.kind);
+    try testing.expectEqualStrings("HWT1 record", got.payload);
 }
 
 const test_token: [proto.token_len]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };

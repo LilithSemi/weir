@@ -786,6 +786,8 @@ pub fn build(b: *std.Build) void {
         "src/fsbl/ddr3_status.zig",
         "src/fsbl/ddr3_window.zig",
         "src/fsbl/spd_info.zig",
+        "src/hwtest/hwtest.zig",
+        "src/hwtest/record.zig",
         "src/layout.zig",
         "src/loader/reloc.zig",
         "src/measure/event.zig",

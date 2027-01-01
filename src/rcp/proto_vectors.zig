@@ -27,6 +27,8 @@ pub const vectors = [_]Vector{
     .{ .name = "hello", .kind = .hello, .seq = 0x0008, .payload = "1032547698badcfe0123456789abcdef", .frame = "524307080010000000001032547698badcfe0123456789abcdeffde01007" },
     .{ .name = "blk_stream", .kind = .blk_stream, .seq = 0x0009, .payload = "00000800000000000000010000", .frame = "52430809000d00000000000008000000000000000100004d465cfd" },
     .{ .name = "blk_zero", .kind = .blk_zero, .seq = 0x000a, .payload = "00000080000000000000000200", .frame = "5243090a000d0000000000000080000000000000000200e8681da2" },
+    .{ .name = "hwtest_result", .kind = .hwtest_result, .seq = 0x000b, .payload = "", .frame = "52430a0b000000000000f349b32a" },
+    .{ .name = "hwtest_result_none", .kind = .ok, .seq = 0x000b, .payload = "", .frame = "5243800b000000000000e1d048e8" },
     .{ .name = "err_no_link", .kind = .err, .seq = 0x0006, .payload = "080000000000000000006e6f206c696e6b", .frame = "52438106001100000000080000000000000000006e6f206c696e6b869f6919" },
     .{ .name = "err_bad_token", .kind = .err, .seq = 0x0008, .payload = "0a000000000000000000", .frame = "52438108000a000000000a000000000000000000927e7f29" },
 };

@@ -31,6 +31,7 @@ pub const Type = enum(u8) {
     hello = 7,
     blk_stream = 8,
     blk_zero = 9,
+    hwtest_result = 10,
     ok = 0x80,
     err = 0x81,
 };
