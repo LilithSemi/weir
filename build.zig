@@ -787,6 +787,7 @@ pub fn build(b: *std.Build) void {
         "src/fsbl/ddr3_window.zig",
         "src/fsbl/spd_info.zig",
         "src/layout.zig",
+        "src/loader/reloc.zig",
         "src/measure/event.zig",
         "src/measure/gate.zig",
         "src/measure/log.zig",
@@ -1165,7 +1166,29 @@ pub fn build(b: *std.Build) void {
     });
     const acpi_aia_img = acpi_aia_disk.addOutputFileArg("acpi_aia.img");
     acpi_aia_disk.addFileArg(app_build.efi(b, "acpi_aia", b.path("test/qemu/acpi_aia.zig")));
+    // pe_reloc.script: argtest with a bad relocation block size as the default boot file.
+    const pe_corrupt = b.addExecutable(.{
+        .name = "pe_corrupt_reloc",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/pe_corrupt_reloc.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const pe_corrupt_run = b.addRunArtifact(pe_corrupt);
+    pe_corrupt_run.addFileArg(argtest_efi);
+    const pe_bad_efi = pe_corrupt_run.addOutputFileArg("bad.efi");
+    const pe_reloc_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 4M \"$0\" && printf 'label: gpt\\nstart=2048, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 6110 -h 1 -s 32 -v PERELOC :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/BOOTRISCV64.EFI",
+    });
+    const pe_reloc_img = pe_reloc_disk.addOutputFileArg("pe_reloc.img");
+    pe_reloc_disk.addFileArg(pe_bad_efi);
     const disk_scripts = [_]struct { name: []const u8, image: std.Build.LazyPath }{
+        .{ .name = "pe_reloc.script", .image = pe_reloc_img },
         .{ .name = "disk.script", .image = fat_img },
         .{ .name = "gpt.script", .image = gpt_img },
         .{ .name = "image.script", .image = image_esp_img },
@@ -1302,7 +1325,7 @@ pub fn build(b: *std.Build) void {
             }
             // These scripts boot the Weir Shell. The test firmware also takes
             // has_apps from this build.
-            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "pci_guard.script", "pcigpu.script", "pcimixed.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
+            const needs_apps = uses_vars or for ([_][]const u8{ "apps.script", "boot.script", "disk.script", "esc.script", "gpt.script", "gpu.script", "other_key.script", "pe_reloc.script", "pci_guard.script", "pcigpu.script", "pcimixed.script", "reset.script", "return.script", "services.script", "shell.script", "sys.script", "zurl.script" }) |s| {
                 if (std.mem.eql(u8, name, s)) break true;
             } else false;
             if (needs_apps and app_count == 0) {

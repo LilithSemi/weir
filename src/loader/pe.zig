@@ -9,6 +9,7 @@
 const std = @import("std");
 const coff = std.coff;
 const mem = @import("../mem.zig");
+const reloc_walk = @import("reloc.zig");
 
 pub const Error = error{
     BadPe,
@@ -136,7 +137,7 @@ pub fn loadAt(image: []const u8, load_base: usize, max_image: usize) Error!Loade
     }
 
     // Relocate to our actual load base.
-    relocate(&pe, dst, want_base, load_base, size_of_image);
+    try relocate(&pe, dst, want_base, load_base, size_of_image);
 
     // We just wrote executable code. Make the fetch path observe it.
     asm volatile ("fence.i" ::: .{ .memory = true });
@@ -151,7 +152,7 @@ fn relocate(
     want_base: usize,
     load_base: usize,
     size_of_image: usize,
-) void {
+) Error!void {
     const delta = @as(i64, @intCast(load_base)) -% @as(i64, @intCast(want_base));
     if (delta == 0) return; // loaded at its preferred base, nothing to fix up
 
@@ -163,38 +164,6 @@ fn relocate(
     // itself (e.g. the Linux kernel EFI stub). Load it as-is.
     if (reloc.size == 0 or reloc.virtual_address == 0) return;
 
-    const hdr_size = @sizeOf(coff.BaseRelocationDirectoryEntry);
     // After mapping, the relocation table lives at its RVA in the loaded image.
-    var off: usize = 0;
-    while (off + hdr_size <= reloc.size) {
-        const block: *align(1) const coff.BaseRelocationDirectoryEntry =
-            @ptrCast(dst + reloc.virtual_address + off);
-        const block_size: usize = block.block_size;
-        if (block_size < hdr_size) break;
-
-        const count = (block_size - hdr_size) / @sizeOf(u16);
-        const entries: [*]align(1) const coff.BaseRelocation =
-            @ptrCast(dst + reloc.virtual_address + off + hdr_size);
-
-        for (entries[0..count]) |e| {
-            const target_rva = block.page_rva + @as(usize, e.offset);
-            if (target_rva >= size_of_image) continue;
-            const at = dst + target_rva;
-            switch (e.type) {
-                .DIR64 => {
-                    const p: *align(1) u64 = @ptrCast(at);
-                    p.* = @bitCast(@as(i64, @bitCast(p.*)) +% delta);
-                },
-                .HIGHLOW => {
-                    const p: *align(1) u32 = @ptrCast(at);
-                    p.* = @bitCast(@as(i32, @bitCast(p.*)) +% @as(i32, @truncate(delta)));
-                },
-                // ABSOLUTE entries are padding. Other types do not occur:
-                // riscv64 EFI images relocate through DIR64 only.
-                else => {},
-            }
-        }
-
-        off += block_size;
-    }
+    try reloc_walk.apply(dst[0..size_of_image], reloc.virtual_address, reloc.size, delta);
 }

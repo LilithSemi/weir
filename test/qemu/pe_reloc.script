@@ -1,0 +1,6 @@
+# BOOTRISCV64.EFI has a bad relocation block size. The load fails and Weir does not trap.
+timeout 60
+absent unhandled trap
+expect [boot] PE load failed: BadPe
+absent unhandled trap
+expect [boot] Weir Shell
