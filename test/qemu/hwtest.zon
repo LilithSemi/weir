@@ -1,0 +1,13 @@
+.{
+    .profile = .production,
+    .tests = .{ .sd_dma, .sd_scratch, .sd_hash, .memtest },
+    .seed = 0x1234,
+    .memtest_mib = 8,
+    .sd = .{
+        .device = 0,
+        .scratch_from_end = 1048576,
+        .scratch_len = 524288,
+        .hash = .{ .lba = 1, .count = 33, .sha256 = "@SHA256@" },
+    },
+    .net = .{ .target = "192.168.1.1", .port = 7 },
+}

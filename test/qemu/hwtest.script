@@ -1,0 +1,17 @@
+# hwtest.efi boots as the removable path and runs the production profile of
+# its \hwtest.zon. This firmware has no rcp, so the board halts after the
+# result and the result line comes again.
+timeout 120
+expect [boot] booting \EFI\BOOT\BOOTRISCV64.EFI from device 0
+expect [hwtest] profile production, seed 0x1234, part 0x0
+expect [hwtest] sd device 0, virtio, 16384 blocks of 512 B
+expect [hwtest] sd_dma skipped (no harbor sd)
+expect [hwtest] sd_scratch pass 512 KiB
+expect [hwtest] sd_hash pass lba 1 count 33
+expect [hwtest] memtest covers 8 MiB
+expect [hwtest] memtest pass 8 MiB, lanes 0/0, masks 0x0000
+expect [hwtest] net: skipped (part 2)
+expect [hwtest] result pass 0/4
+absent [boot] the image returned
+expect [hwtest] no rcp, the board halts
+expect [hwtest] result pass 0/4

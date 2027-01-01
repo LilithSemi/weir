@@ -1215,6 +1215,26 @@ pub fn build(b: *std.Build) void {
     });
     const acpi_aia_img = acpi_aia_disk.addOutputFileArg("acpi_aia.img");
     acpi_aia_disk.addFileArg(app_build.efi(b, "acpi_aia", b.path("test/qemu/acpi_aia.zig")));
+    // hwtest.script: hwtest.efi as the removable path of a GPT disk, with a
+    // \hwtest.zon that has the hash of LBA 1 to 33 and free space at the end
+    // for the scratch writes. The hwtest firmware has the protocol.
+    const hwtest_pack = b.addRunArtifact(appfs_pack);
+    const hwtest_apps = hwtest_pack.addOutputFileArg("weir-hwtest-test.img");
+    hwtest_pack.addArg("EFI\\apps\\hwtest.efi");
+    hwtest_pack.addFileArg(hwtest_efi);
+    const hwtest_bin = testFirmware(b, mod, main_ld, "weir-hwtest-test", hwtest_apps, .{ .options = hwtest_options });
+    const hwtest_disk = b.addSystemCommand(&.{
+        "sh",
+        "-c",
+        "rm -f \"$0\" && truncate -s 8M \"$0\" && printf 'label: gpt\\nstart=2048, size=4096, type=uefi\\n' | sfdisk -q \"$0\" && " ++
+            "mformat -i \"$0@@1M\" -T 4096 -h 1 -s 32 -v HWTEST :: && mmd -i \"$0@@1M\" ::/EFI ::/EFI/BOOT && " ++
+            "mcopy -i \"$0@@1M\" \"$1\" ::/EFI/BOOT/BOOTRISCV64.EFI && " ++
+            "sum=$(dd if=\"$0\" bs=512 skip=1 count=33 status=none | sha256sum | cut -c1-64) && " ++
+            "sed \"s/@SHA256@/$sum/\" \"$2\" > \"$0.zon\" && mcopy -i \"$0@@1M\" \"$0.zon\" ::/hwtest.zon && rm -f \"$0.zon\"",
+    });
+    const hwtest_img = hwtest_disk.addOutputFileArg("hwtest.img");
+    hwtest_disk.addFileArg(hwtest_efi);
+    hwtest_disk.addFileArg(b.path("test/qemu/hwtest.zon"));
     // pe_reloc.script: argtest with a bad relocation block size as the default boot file.
     const pe_corrupt = b.addExecutable(.{
         .name = "pe_corrupt_reloc",
@@ -1247,6 +1267,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "aia.script", .image = aia_esp_img },
         .{ .name = "acpi_aia.script", .image = acpi_aia_img },
         .{ .name = "cppc.script", .image = cppc_esp_img },
+        .{ .name = "hwtest.script", .image = hwtest_img },
     };
 
     // The variable scripts: a test firmware with the Weir Shell and vartest, a
@@ -1338,6 +1359,8 @@ pub fn build(b: *std.Build) void {
             }
             const firmware = if (std.mem.eql(u8, name, "fwsetup.script") or std.mem.eql(u8, name, "fwsetup_gpu.script"))
                 setup_bin
+            else if (std.mem.eql(u8, name, "hwtest.script"))
+                hwtest_bin
             else if (std.mem.eql(u8, name, "cppc.script"))
                 cppc_bin
             else if (uses_vars)
