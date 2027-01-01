@@ -14,7 +14,8 @@ fn read(offset: usize) u32 {
 pub fn report() void {
     if (soc.albion == null) return;
     const result: albion.Result = @fromBackingInt(@intCast(read(albion.port.result)));
-    console.out.print("[weir] albion: {s} (0x{X:0>2}), status 0x{X:0>2}\n", .{
-        albion.resultText(result), @backingInt(result), read(albion.port.status),
+    const integrity = if (albion.integrityError(read(albion.port.security))) ", integrity error" else "";
+    console.out.print("[weir] albion: {s} (0x{X:0>2}), status 0x{X:0>2}{s}\n", .{
+        albion.resultText(result), @backingInt(result), read(albion.port.status), integrity,
     }) catch {};
 }

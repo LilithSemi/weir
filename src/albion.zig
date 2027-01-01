@@ -28,7 +28,14 @@ pub const port = struct {
     pub const result = 0x0;
     pub const entry = 0x4;
     pub const status = 0x8;
+    pub const security = 0xC;
 };
+
+/// The enclave sets bit 24 of the security port until the hashes of the ROM
+/// and the FSBL are good.
+pub fn integrityError(security: u32) bool {
+    return security & (1 << 24) != 0;
+}
 
 pub const Status = packed struct(u32) {
     dram_on: bool,
@@ -153,4 +160,10 @@ test "the pmp values close the 8 KiB of channel 0" {
 test "the status bits are in the documented order" {
     const status: Status = @bitCast(@as(u32, 0b10001));
     try testing.expect(status.dram_on and status.strict and !status.harts_held);
+}
+
+test "bit 24 of the security port is the integrity error" {
+    try testing.expect(integrityError(1 << 24));
+    try testing.expect(!integrityError(0));
+    try testing.expect(!integrityError(~@as(u32, 1 << 24)));
 }

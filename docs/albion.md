@@ -28,8 +28,9 @@ The `river-albion` partition holds the enclave firmware. See
 Main Weir does these steps early in the boot:
 
 - It prints one result line in this format:
-  `[weir] albion: verified (0x3A), status 0x<status>`. Weir reads the boot
-  status port each time it prints.
+  `[weir] albion: verified (0x3A), status 0x<status>`. When bit 24 of the
+  security port is set, the line ends with `, integrity error`. Weir reads the
+  boot status port each time it prints.
 - It checks a copy of the FSBL handoff record. The record in the DRAM is not
   read again.
 - It uses the dma region of the memory layout (`src/layout.zig`) for the
@@ -48,9 +49,11 @@ Main Weir does these steps early in the boot:
 | `0x69` | The check failed. |
 | `0x00` | No check ran. |
 
-The boot status port has the result at offset 0x0, the entry address at 0x4 and
-the status at 0x8. Status bits: 0 DRAM on, 1 harts held, 2 regions settled, 3
-guard open, 4 strict.
+The boot status port has the result at offset 0x0, the entry address at 0x4,
+the status at 0x8 and the security bits at 0xC. Status bits: 0 DRAM on, 1 harts
+held, 2 regions settled, 3 guard open, 4 strict. Security bit 24 is the
+integrity error. The enclave sets it until the hashes of the ROM and the FSBL
+are good. The boot continues when it is set.
 
 ## Sign and pack
 
