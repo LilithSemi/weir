@@ -1,0 +1,169 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "weir,mirage-hwtest";
+	serial-number = "0x5a17";
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <48000000>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "riscv";
+			riscv,isa = "rv64imafdc_zicntr_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "zicntr", "zicsr", "zifencei";
+			mmu-type = "riscv,sv39";
+
+			cpu0_intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				compatible = "riscv,cpu-intc";
+				interrupt-controller;
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x8000000>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		maskrom@10000 {
+			compatible = "harbor,maskrom";
+			reg = <0x10000 0x800>;
+		};
+
+		sram@8000000 {
+			compatible = "harbor,sram";
+			reg = <0x8000000 0x10000>;
+		};
+
+		clint0@2000000 {
+			compatible = "riscv,clint0";
+			reg = <0x2000000 0x10000>;
+			interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+		};
+
+		plic: plic@4000000 {
+			compatible = "sifive,plic-1.0.0";
+			reg = <0x4000000 0x4000000>;
+			#interrupt-cells = <1>;
+			interrupt-controller;
+			riscv,ndev = <5>;
+			interrupts-extended = <&cpu0_intc 11>, <&cpu0_intc 9>;
+		};
+
+		serial@10000000 {
+			compatible = "ns16550a";
+			reg = <0x10000000 0x1000>;
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			clock-frequency = <48000000>;
+			interrupt-parent = <&plic>;
+			interrupts = <1>;
+		};
+
+		reset-controller@10003000 {
+			compatible = "harbor,reset-controller", "syscon", "simple-mfd";
+			reg = <0x10003000 0x1000>;
+
+			reboot {
+				compatible = "syscon-reboot";
+				offset = <0x30>;
+				value = <0xdead>;
+			};
+		};
+
+		sdhci@10001000 {
+			compatible = "harbor,sdhci";
+			reg = <0x10001000 0x1000>;
+			interrupt-parent = <&plic>;
+			interrupts = <3>;
+			bus-width = <4>;
+			max-frequency = <50000000>;
+			clock-frequency = <75000000>;
+			broken-cd;
+			harbor,busy-timeout-clocks = <50000000>;
+		};
+
+		ctrl-proto@1000b000 {
+			compatible = "river,ctrl-proto";
+			reg = <0x1000b000 0x1000>;
+		};
+
+		spi-nor@20000000 {
+			compatible = "jedec,spi-nor";
+			reg = <0x20000000 0x1000000 0x10009000 0x1000>;
+			reg-names = "xip", "ctrl";
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@b00000 {
+					label = "river-fsbl";
+					reg = <0xb00000 0x100000>;
+				};
+
+				partition@c00000 {
+					label = "river-firmware";
+					reg = <0xc00000 0x200000>;
+				};
+
+				partition@e00000 {
+					label = "river-vars";
+					reg = <0xe00000 0x40000>;
+				};
+			};
+		};
+
+		spi-flash-port@10009000 {
+			compatible = "harbor,spi-flash-port";
+			reg = <0x10009000 0x1000 0x20000000 0x1000000>;
+			reg-names = "ctrl", "xip";
+			harbor,flash-size = <0x1000000>;
+			harbor,erase-size = <0x1000>;
+			harbor,page-size = <0x100>;
+			harbor,erase-timeout-ms = <3000>;
+			harbor,program-timeout-ms = <50>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@b00000 {
+					label = "river-fsbl";
+					reg = <0xb00000 0x100000>;
+				};
+
+				partition@c00000 {
+					label = "river-firmware";
+					reg = <0xc00000 0x200000>;
+				};
+
+				partition@e00000 {
+					label = "river-vars";
+					reg = <0xe00000 0x40000>;
+					read-only;
+				};
+			};
+		};
+	};
+
+	chosen {
+		stdout-path = "/soc/serial@10000000";
+	};
+};

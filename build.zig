@@ -1495,6 +1495,10 @@ pub fn build(b: *std.Build) void {
         const storage_dtb = compile_storage.addOutputFileArg("storage.dtb");
         compile_storage.addFileArg(b.path("test/mirage/storage.dts"));
 
+        const compile_hwtest = b.addSystemCommand(&.{ dtc, "-I", "dts", "-O", "dtb", "-o" });
+        const hwtest_dtb = compile_hwtest.addOutputFileArg("hwtest.dtb");
+        compile_hwtest.addFileArg(b.path("test/mirage/hwtest.dts"));
+
         if (app_count > 0 and disk_tools) {
             mirageImage(b, ctx, "storage", storage_dtb, apps_image, .{});
             mirageImage(b, ctx, "storage_vars", storage_dtb, vars_apps, .{});
@@ -1502,6 +1506,8 @@ pub fn build(b: *std.Build) void {
             mirageDisk(ctx, "gpt", gpt_img);
             mirageDisk(ctx, "image_esp", image_esp_img);
             mirageDisk(ctx, "image_efi", image_efi_img);
+            mirageImage(b, ctx, "hwtest", hwtest_dtb, hwtest_apps, .{ .options = hwtest_tree_options });
+            mirageDisk(ctx, "hwtest", hwtest_img);
             mirageTests(b, ctx, "storage");
         }
 

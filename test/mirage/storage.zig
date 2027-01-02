@@ -296,3 +296,20 @@ test "a capsule on the ESP is applied at boot and its file is deleted" {
     // The capsule replaces the river-firmware partition, so the machine restarts into another firmware.
     return error.SkipZigTest;
 }
+
+// Mirage's SD model ends each ADMA transfer inside the CMD write, so this
+// runs the raw read path but cannot show the race.
+test "hwtest runs the raw sd reads and then waits for the host on rcp" {
+    const s = try harness.boot("hwtest", "hwtest");
+    defer s.deinit();
+    try s.expect("[hwtest] profile production, seed 0x1234, part 0x5a17");
+    try s.expect("[hwtest] sd device 0, harbor sd");
+    s.absent("[hwtest] sd_dma skipped");
+    try s.expect("[hwtest] sd_dma pass");
+    try s.expect("[hwtest] sd_scratch pass 512 KiB");
+    try s.expect("[hwtest] sd_hash pass lba 1 count 33");
+    try s.expect("[hwtest] memtest pass 8 MiB");
+    try s.expect("[hwtest] result pass 0/4");
+    try s.expect("[hwtest] waiting for the host on rcp");
+    try s.expect("[rcp] the host asked for rcp, serving 1 block devices");
+}
