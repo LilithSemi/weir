@@ -45,6 +45,7 @@ A build without `-Drcp` prints that it has no RCP server and boots as usual.
 | BLK_HASH | The SHA-256 of `count` blocks. |
 | BLK_STREAM | TCP only. The data follows the frame with no CRC. See below. |
 | BLK_ZERO | Empty, after Weir writes `count` zero blocks. |
+| HWTEST_RESULT | The hwtest record (see [hwtest.md](hwtest.md)), or empty when no app published one. |
 | NET_UP | The network address, the port and the token. JTAG only. See below. |
 | HELLO | Empty. TCP only. It must be the first request. |
 | REBOOT | Empty, then a reset. With the `shell` mode, the Weir Shell starts with no reset (see [apps.md](apps.md)). The mode request stays set only with `stay_rcp`. |

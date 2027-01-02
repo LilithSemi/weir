@@ -228,6 +228,16 @@ See [debugging.md](debugging.md) for how to chase such a failure on hardware.
 - A change to the FSBL, the DDR path, the flash copy, the console, or any MMIO
   access gets a boot on the reference hardware.
 
+## hwtest
+
+`hwtest.script` boots `hwtest.efi` as the removable path of a GPT disk. The
+disk has a `\hwtest.zon` with the production profile and the hash of blocks 1
+to 33. The firmware has no RCP, so the script ends at `[hwtest] no rcp, the
+board halts`. The Mirage test `hwtest runs the raw sd reads and then waits for
+the host on rcp` runs the same app on a River machine with a Harbor SD. It
+expects `sd_dma pass`. Neither run can show the DMA race. See
+[hwtest.md](hwtest.md).
+
 ## AIA scripts
 
 `aia.script` and `acpi_aia.script` run only with a tree that has an APLIC, and

@@ -29,6 +29,9 @@ These build options fill the volume:
 | `-Dapp-files=PATH` | Add a prebuilt EFI file as `\EFI\apps\<file name>`. Give the option again for each file. |
 | `-Dstartup-nsh=PATH` | Add a file as `\startup.nsh`. The Weir Shell runs it at start. |
 
+`zig-out/apps/hwtest.efi` always builds, and `-Dapps=hwtest` also adds the
+hwtest protocol to Weir (see [hwtest.md](hwtest.md)).
+
 The apps build for the `-Dcpu` features. With no `f` and `d`, as in
 `-Dcpu=baseline-f-d`, they use soft float. The firmware itself never uses the FPU.
 
